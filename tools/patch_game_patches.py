@@ -17,9 +17,12 @@ and can be A/B'd without a rebuild:
   id 3 game FXAA off     824408A8 stw r11,17252(r9) -> li r11,0       (gfx/gowj_game_fxaa=false)
   id 4 motion blur off   824427A8 lwz r11,56(r10)   -> li r11,0       (gfx/gowj_motion_blur=false)
                          827CBD8C lwz r11,128(r10)  -> li r11,0
+  id 5 full-res occl.    827DD9B8 lwz r11,3216(r28) -> li r11,0       (gfx/gowj_occlusion_full_res=true)
+                         827E1BC8 lwz r11,3216(r14) -> li r11,0
 
-NOT ported: "Occlusion Query Fix" - its 827DE330 site is `addi r12,r1,-152` here,
-which the patch's `li r11,0` cannot sensibly replace; refused rather than guessed.
+Note: xenia-canary's "Occlusion Query Fix" listed 827DE330 / 827E2540 (shifted offsets);
+in this retail disc image (media 3528321A), GSceneRenderTargets.bUseDownsizedOcclusionQueries
+(+3216) is read at 827DD9B8 (FSceneRenderer::BeginOcclusionTests) and 827E1BC8 (InitViews).
 
     python tools/patch_game_patches.py generated/default/*.cpp
 
@@ -60,6 +63,12 @@ SITES = [
     (0x827CBD8C, 0x827CBD58, "lwz r11,128(r10)",
      ["ctx.r11.u64 = REX_LOAD_U32(ctx.r10.u32 + 128);"],
      "ctx.r11.u64 = GowjGamePatch(4) ? 0 : REX_LOAD_U32(ctx.r10.u32 + 128);", 4),
+    (0x827DD9B8, 0x827DD988, "lwz r11,3216(r28)",
+     ["ctx.r11.u64 = REX_LOAD_U32(ctx.r28.u32 + 3216);"],
+     "ctx.r11.u64 = GowjGamePatch(5) ? 0 : REX_LOAD_U32(ctx.r28.u32 + 3216);", 5),
+    (0x827E1BC8, 0x827E1B38, "lwz r11,3216(r14)",
+     ["ctx.r11.u64 = REX_LOAD_U32(ctx.r14.u32 + 3216);"],
+     "ctx.r11.u64 = GowjGamePatch(5) ? 0 : REX_LOAD_U32(ctx.r14.u32 + 3216);", 5),
 ]
 
 INSN = re.compile(r"^\s*// [a-z]")
