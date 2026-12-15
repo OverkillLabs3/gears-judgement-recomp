@@ -70,7 +70,7 @@ std::vector<uint8_t*> FindSignature(uint8_t* membase) {
     if (mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) &&
         (prot == PAGE_READWRITE || prot == PAGE_EXECUTE_READWRITE)) {
       for (uint8_t* slice = region; slice < region_end;) {
-        uint8_t* slice_end = std::min(region_end, slice + (4u << 20));
+        uint8_t* slice_end = std::min(region_end, slice + (1u << 20));
         for (uint8_t* it = slice; it + 4 <= slice_end;) {
           it = static_cast<uint8_t*>(std::memchr(it, 0x42, size_t(slice_end - it - 3)));
           if (!it) break;
@@ -105,6 +105,9 @@ void Worker() {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
   std::vector<Target> targets;
   int scans = 0;
+  int settled_empty_scans = 0;
+  bool logged_settled = false;
+  float last_want = -1.0f;
   ULONGLONG next_scan = GetTickCount64() + 8000;
   const ULONGLONG t_start = GetTickCount64();
   for (;;) {
@@ -114,13 +117,23 @@ void Worker() {
     uint8_t* membase = rt->memory()->virtual_membase();
     const ULONGLONG now = GetTickCount64();
     const float want = WantedMax();
+    if (last_want >= 0.0f && want != last_want) {
+      if (targets.size() < 3) {
+        settled_empty_scans = 0;
+        logged_settled = false;
+        next_scan = std::min(next_scan, now + 1000);
+      }
+    }
+    last_want = want;
 
     // 1) Keep every known copy patched; drop one whose 22.0 neighbour changed (it moved/freed).
+    bool dropped_any = false;
     for (size_t i = 0; i < targets.size();) {
       if (ReadBEFloat(targets[i].nb_addr) != targets[i].nb_value) {
         REXLOG_WARN("FPSUNLOCK copy at guest {:08x} moved, dropped",
                     static_cast<uint32_t>(targets[i].max_addr - membase));
         targets.erase(targets.begin() + i);
+        dropped_any = true;
         continue;
       }
       const float before = ReadBEFloat(targets[i].max_addr);
@@ -131,11 +144,24 @@ void Worker() {
       }
       ++i;
     }
+    if (dropped_any) {
+      settled_empty_scans = 0;
+      logged_settled = false;
+      next_scan = std::min(next_scan, now + 2000);
+    }
 
-    // 2) Keep SCANNING. The engine reads one instance of this setting; instances created after
-    //    the first scan (levels, subsystems) were never patched when the loop stopped at the
-    //    first hit - measured: the title stayed at 62 fps with 2 of the 4 copies patched.
-    //    Cadence: 8 s x3, then 20 s until 2 min, 45 s until 15 min, then every 3 min.
+    // 2) Scan until all engine copies (>=3) are tracked and two consecutive verification
+    //    scans find no new pairs. Pausing full-memory scans once settled avoids 1.2-1.6 s
+    //    4 GB VirtualQuery + memchr sweeps every 20 s during active gameplay; if any tracked
+    //    copy is ever freed or moved above, scanning resumes automatically.
+    if (targets.size() >= 3 && settled_empty_scans >= 2) {
+      if (!logged_settled) {
+        logged_settled = true;
+        REXLOG_INFO("FPSUNLOCK settled with {} tracked pair(s); pausing full-memory scans",
+                    targets.size());
+      }
+      continue;
+    }
     if (now >= next_scan) {
       ++scans;
       const ULONGLONG age = now - t_start;
@@ -147,18 +173,6 @@ void Worker() {
       QueryPerformanceFrequency(&f);
       size_t added = 0, weak = 0;
       for (uint8_t* h : hits) {
-        // Max may already be ours (1000), so a 62.0 test alone would miss patched copies.
-        // Re-find by the 22.0 neighbour instead, below.
-        (void)h;
-      }
-      // Scan for the neighbour signature of both states: [62.0][22.0] and [want][22.0].
-      std::vector<uint8_t*> cand = hits;
-      if (want != 62.0f) {
-        // Already-patched copies are found through the 22.0 word: any [x][22.0][2] whose x
-        // is a plausible rate. Cheap second pass over only the 22.0 hits.
-        // (Handled implicitly: known copies stay in `targets`; only NEW copies are 62.0.)
-      }
-      for (uint8_t* h : cand) {
         const float fn = ReadBEFloat(h + 4);
         const float fp = h - 4 >= membase ? ReadBEFloat(h - 4) : 0.f;
         Target t{};
@@ -177,6 +191,11 @@ void Worker() {
                       static_cast<uint32_t>(t.max_addr - membase),
                       t.nb_addr > t.max_addr ? "max,min" : "min,max", scans);
         }
+      }
+      if (targets.size() >= 3 && added == 0) {
+        ++settled_empty_scans;
+      } else {
+        settled_empty_scans = 0;
       }
       REXLOG_INFO("FPSUNLOCK scan {}: {} x 62.0f in {} ms, +{} new pair(s), {} tracked, {} weak",
                   scans, hits.size(), (b.QuadPart - a.QuadPart) * 1000 / f.QuadPart, added,

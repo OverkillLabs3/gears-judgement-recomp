@@ -604,9 +604,21 @@ void PaceToGrid() {
   const uint64_t now = NowUs();
   if (g_pace_anchor == 0) {
     g_pace_anchor = now;
-    g_pace_due = now + g_pace_interval_us;
-  } else {
-    g_pace_due += g_pace_interval_us;
+    g_pace_due = now;
+    return;
+  }
+  g_pace_due += g_pace_interval_us;
+  if (now >= g_pace_due) {
+    // This frame already missed the slot it was aiming at: release it immediately
+    // and record `now` as this frame's release timestamp so the next frame targets
+    // `now + g_pace_interval_us`. Setting `g_pace_due` to a future grid slot here
+    // and then adding `g_pace_interval_us` again on the next call jumped two slots
+    // ahead and forced an every-other-frame 12.5 ms / 20.8 ms sawtooth in scenes
+    // running just below the target rate.
+    g_pace_missed.fetch_add(1, std::memory_order_relaxed);
+    g_pace_anchor = now;
+    g_pace_due = now;
+    return;
   }
   // Phase lock: pull each slot onto (scanout edge - lead) so the present lands
   // just before a blank rather than just after one. Only steers once the phase
@@ -628,47 +640,51 @@ void PaceToGrid() {
       int64_t delta = int64_t(want) - int64_t(have);
       if (delta > int64_t(period / 2)) delta -= int64_t(period);
       if (delta < -int64_t(period / 2)) delta += int64_t(period);
-      g_pace_due = uint64_t(int64_t(g_pace_due) + delta);
-      locked = true;
-      g_pace_locked.fetch_add(1, std::memory_order_relaxed);
+      const int64_t steered = int64_t(g_pace_due) + delta;
+      if (steered > 0) {
+        g_pace_due = uint64_t(steered);
+        locked = true;
+        g_pace_locked.fetch_add(1, std::memory_order_relaxed);
+      }
     }
   }
   (void)locked;
   if (now >= g_pace_due) {
-    // This frame already missed the slot it was aiming at: releasing it now costs
-    // no latency and keeps the real frame rate, while quietly moving the aim point
-    // back ahead of the clock. Holding anyway would put a slightly-over-budget
-    // scene on every second grid line - a 30 fps collapse out of a 55 fps game.
     g_pace_missed.fetch_add(1, std::memory_order_relaxed);
-    const uint64_t slots = (now - g_pace_anchor) / g_pace_interval_us + 1;
-    g_pace_due = g_pace_anchor + slots * g_pace_interval_us;
-    if (g_pace_due <= now) {
-      g_pace_due = now + g_pace_interval_us;  // clock jumped backwards
-    }
+    g_pace_anchor = now;
+    g_pace_due = now;
     return;
   }
   const uint64_t target = g_pace_due;
 
   LARGE_INTEGER start;
   QueryPerformanceCounter(&start);
-  uint64_t remaining = target - now;
-  // Sleep to 1.5 ms short of the slot, then spin. A bare waitable timer lands
-  // ~1-2 ms late, which is enough to cross an 8.3 ms present quantum and put back
-  // the very jitter this removes; ~1.5 ms of spin on the render thread is the
-  // price of sub-100 us release accuracy.
+  // Sleep to 1.5 ms short of the slot, then spin. Check `cur >= target` on every
+  // wakeup before subtracting: when OS scheduling or a hitch wakes WaitForSingleObject
+  // past `target`, an unsigned `target - NowUs()` underflows to ~2^64-1 and passes a
+  // positive (year-1601 absolute FILETIME) due time to SetWaitableTimer, trapping the
+  // GPU Commands thread in an infinite syscall loop (Issue #22).
   constexpr uint64_t kSpinUs = 1500;
-  while (remaining > kSpinUs) {
+  for (;;) {
+    const uint64_t cur = NowUs();
+    if (cur >= target) {
+      break;
+    }
+    const uint64_t remaining = target - cur;
+    if (remaining <= kSpinUs) {
+      break;
+    }
     const uint64_t wait_us = remaining - kSpinUs;
     LARGE_INTEGER rel;
     rel.QuadPart = -static_cast<LONGLONG>(wait_us * 10);  // 100 ns units, relative
-    if (!g_pace_timer ||
+    if (rel.QuadPart >= 0 || !g_pace_timer ||
         !SetWaitableTimer(g_pace_timer, &rel, 0, nullptr, nullptr, FALSE)) {
       break;  // no timer: fall through to the spin, which is correct but hot
     }
     WaitForSingleObject(g_pace_timer, 10);
-    remaining = target - NowUs();
   }
   while (NowUs() < target) {
+    YieldProcessor();
   }
   LARGE_INTEGER done;
   QueryPerformanceCounter(&done);
@@ -681,7 +697,12 @@ void PaceToGrid() {
          !g_pace_wait_max_us.compare_exchange_weak(prev_max, waited,
                                                    std::memory_order_relaxed)) {
   }
-  const uint64_t slip = NowUs() - target;
+  const uint64_t done_us = NowUs();
+  const uint64_t slip = done_us > target ? done_us - target : 0;
+  if (slip >= g_pace_interval_us) {
+    g_pace_anchor = done_us;
+    g_pace_due = done_us;
+  }
   prev_max = g_pace_release_slip_max.load(std::memory_order_relaxed);
   while (slip > prev_max &&
          !g_pace_release_slip_max.compare_exchange_weak(prev_max, slip,
