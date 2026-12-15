@@ -18,6 +18,10 @@ REXCVAR_DEFINE_BOOL(gowj_game_fxaa, false, "gfx",
 REXCVAR_DEFINE_BOOL(gowj_scaling_fix, true, "gfx",
                     "Community Resolution Scaling Fix: makes the post-process chain "
                     "(including the game's FXAA) resolution-scaling friendly.");
+REXCVAR_DEFINE_BOOL(gowj_occlusion_full_res, true, "gfx",
+                    "Test hardware occlusion queries against full-resolution SceneDepthZ "
+                    "instead of half-resolution SmallDepthSurface (prevents edge leaks "
+                    "and geometry popping).");
 
 extern "C" int GowjGamePatch(int id) {
   switch (id) {
@@ -25,6 +29,7 @@ extern "C" int GowjGamePatch(int id) {
     case 2: return REXCVAR_GET(gowj_scaling_fix);
     case 3: return !REXCVAR_GET(gowj_game_fxaa);
     case 4: return !REXCVAR_GET(gowj_motion_blur);
+    case 5: return REXCVAR_GET(gowj_occlusion_full_res);
     default: return 0;
   }
 }
