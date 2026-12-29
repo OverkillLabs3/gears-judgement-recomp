@@ -1,5 +1,5 @@
 // Looks for a newer release and installs it, like Updater.cs on Windows. Uses the system's curl. An AppImage
-// replaces its own file; everywhere else there is nothing to replace, and the launcher opens the download page.
+// replaces its own file, a macOS app itself. Where neither can be replaced the launcher opens the download page.
 
 #pragma once
 
@@ -51,9 +51,29 @@ inline int Run(std::vector<std::string> command, std::string* out = nullptr) {
     return pid > 0 && WIFEXITED(state) ? WEXITSTATUS(state) : -1;
 }
 
-inline std::string AppImage() { const char* v = std::getenv("APPIMAGE"); return v ? v : ""; }
+// The AppImage or the app this launcher runs from. Empty when it cannot be replaced, as in a disk image.
+inline std::string Target() {
+#ifdef __APPLE__
+    const char* data = std::getenv("LAUNCHER_DATA");  // <app>/Contents/Resources/launcher
+    const fs::path app = data ? fs::path(data).parent_path().parent_path().parent_path() : fs::path();
+    return app.extension() == ".app" && access(app.parent_path().c_str(), W_OK) == 0 ? app.string() : "";
+#else
+    const char* image = std::getenv("APPIMAGE");
+    return image ? image : "";
+#endif
+}
 
-// The newest release when it is newer than this one. Without an AppImage for this machine, `url` stays empty.
+[[noreturn]] inline void Restart(const std::string& target) {
+    unsetenv("LD_LIBRARY_PATH");
+#ifdef __APPLE__
+    execl("/usr/bin/open", "open", "-n", target.c_str(), nullptr);
+#else
+    execl(target.c_str(), target.c_str(), nullptr);
+#endif
+    _exit(1);
+}
+
+// The newest release when it is newer than this one. Without a package for this system, `url` stays empty.
 inline std::optional<Release> Check(const Game& game, const std::string& api = "https://api.github.com", const std::string& site = "https://github.com") {
     if (game.repository.empty() || game.version.empty() || !std::isdigit(static_cast<unsigned char>(game.version[0]))) return {};
     std::string answer;
@@ -63,9 +83,14 @@ inline std::optional<Release> Check(const Game& game, const std::string& api = "
         const std::string tag = json["tag_name"].Text(), prefix = site + "/" + game.repository + "/releases/download/";
         Release release{tag.substr(tag.rfind('v') + 1), "", "", 0};  // no v: rfind gives npos, and npos + 1 is 0
         if (Parts(release.version) <= Parts(game.version)) return {};
+#ifdef __APPLE__
+        const std::string ending = "-macos.dmg";
+#else
         utsname machine{};
         uname(&machine);
-        const std::string ending = std::string("-") + machine.machine + ".AppImage", digest = "sha256:";
+        const std::string ending = std::string("-") + machine.machine + ".AppImage";
+#endif
+        const std::string digest = "sha256:";
         for (const auto& asset : json["assets"].items) {
             const std::string url = asset["browser_download_url"].Text(), sum = asset["digest"].Text();
             if (url.rfind(prefix, 0) == 0 && url.size() > ending.size() && url.compare(url.size() - ending.size(), ending.size(), ending) == 0 && sum.rfind(digest, 0) == 0)
@@ -77,9 +102,42 @@ inline std::optional<Release> Check(const Game& game, const std::string& api = "
     }
 }
 
-// Downloads next to the AppImage, verifies and swaps the file in. Empty when it worked, else what went wrong.
+#ifdef __APPLE__
+// Takes the app out of the disk image, checks its signature and puts it in the place of the old one.
+inline std::string ReplaceApp(const std::string& image, const fs::path& target) {
+    const std::string mounted = image + ".mount", fresh = target.string() + ".new", old = target.string() + ".old";
+    std::error_code ec;
+    fs::remove_all(fresh, ec);
+    fs::remove_all(old, ec);
+    if (Run({"hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mounted, image}) != 0) return "The disk image could not be opened. Nothing was changed.";
+    std::string app;
+    for (const auto& entry : fs::directory_iterator(mounted, ec)) if (entry.path().extension() == ".app") app = entry.path().string();
+    const bool copied = !app.empty() && Run({"ditto", app, fresh}) == 0 && Run({"codesign", "--verify", "--deep", "--strict", fresh}) == 0;
+    Run({"hdiutil", "detach", "-force", mounted});
+    if (copied) fs::rename(target, old, ec);
+    if (!copied || ec) {
+        fs::remove_all(fresh, ec);
+        return copied ? "macOS does not allow the app to be replaced. Nothing was changed." : "The new version is not complete. Nothing was changed.";
+    }
+    fs::rename(fresh, target, ec);
+    if (ec) {
+        fs::rename(old, target, ec);
+        return "The app could not be replaced, so the old version was put back.";
+    }
+    fs::remove_all(old, ec);
+    return {};
+}
+#endif
+
+// Downloads, verifies and swaps the new version in. Empty when it worked, else what went wrong.
 inline std::string Install(const Release& release, const std::string& target, std::atomic<int>& percent) {
+#ifdef __APPLE__
+    char folder[] = "/tmp/launcher-update-XXXXXX";
+    if (!mkdtemp(folder)) return "There is no place for the download.";
+    const std::string part = std::string(folder) + "/package.dmg";
+#else
     const std::string part = target + ".part";
+#endif
     std::error_code ec;
     fs::remove(part, ec);
     const pid_t watcher = fork();
@@ -104,10 +162,16 @@ inline std::string Install(const Release& release, const std::string& target, st
 #endif
     std::string found;
     if (Run(sum, &found) != 0 || release.sha256.size() != 64 || found.find(release.sha256) == std::string::npos) return failed("The download does not match its checksum. Nothing was changed.");
+#ifdef __APPLE__
+    const std::string problem = ReplaceApp(part, target);
+    fs::remove_all(folder, ec);
+    return problem;
+#else
     fs::permissions(part, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, ec);
     if (ec) return failed("The new version could not be made executable. Nothing was changed.");
     fs::rename(part, target, ec);  // the running AppImage keeps its old file until it ends
     return ec ? failed("The AppImage could not be replaced. Nothing was changed.") : std::string();
+#endif
 }
 
 }  // namespace updater

@@ -172,6 +172,7 @@ The launcher updates itself from the **latest** release on GitHub. For that the 
 - a tag that ends in the version, such as `v0.3.1`, higher than the version given to `build.ps1`
 - for Windows one `.zip` with the contents of `out\package`, at the top or in one folder
 - for Linux the AppImages with their names as built (`...-x86_64.AppImage`, `...-aarch64.AppImage`)
+- for macOS the disk image with its name as built (`...-macos.dmg`)
 
 GitHub's own SHA-256 of each file is used as the check, so nothing else has to be uploaded.
 
@@ -186,13 +187,13 @@ needed again when the runtime's shader or pipeline format changes, or to add wha
    frames per view) with `GOWJ_COALESCED_EXTRA` naming the level. `GOWJ_PRELOAD=0` shows what is met without the list.
 3. `python tools/build_shader_list.py index.bin src/shader_list.bin <cache/shaders/shareable> [more ...]`
 
-## Linux and macOS (in development)
+## Linux and macOS
 
 The game also builds for Linux (x86-64 and ARM64) and for macOS on Apple silicon, with the Vulkan renderer and the
-same launcher. Linux on x86-64 has been played on an AMD card; Linux on ARM64 has not been built so far.
+same launcher. Linux on x86-64 has been played on an AMD card, macOS on an M1; Linux on ARM64 has not been built so far.
 
 The Vulkan build has the frame limiter, the overlay (F12), the menu (Insert), SMAA, FSR 1 and the list of shaders that is
-compiled ahead. DLSS, XeSS, FSR 2 to 4, frame generation, HDR, neural rendering and the low latency modes need the Direct3D 12
+compiled ahead. DLSS, XeSS, FSR 2 to 4, frame generation, HDR, ray tracing, neural rendering and the low latency modes need the Direct3D 12
 build; the launcher does not show them.
 
 You need git, CMake 3.25 (3.28 is known to work), Ninja, Python 3, and clang 19 or newer; on Linux also the packages
@@ -208,6 +209,7 @@ The script downloads and patches the SDK, translates `default.xex`, builds the g
 Changes of the graphics engine are patches in `gpu/patches` and whole files in `gpu/files`. The SMAA passes for Vulkan are
 compiled ahead: after a change of `gowj_smaa.comp` run `tools/build_smaa_spirv.sh` (needs glslc and spirv-opt).
 
-The workflow **Linux and macOS packages** does the same on GitHub's machines. The program contains the game's
+The workflow **Linux and macOS packages** does the same on GitHub's machines. It runs by hand, for branches called `test-...`
+(the packages are then attached to the run) and for tags, which also get a draft release with the packages. The program contains the game's
 translated code, so the workflow needs `default.xex`: it downloads it from the address in the repository secret
 `GAME_XEX_URL` (with the optional bearer token `GAME_XEX_TOKEN`). Without that secret it stops with a message.

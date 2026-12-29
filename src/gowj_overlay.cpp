@@ -206,6 +206,7 @@ bool OverlayKey(VirtualKey key, bool down) {
     case VirtualKey::kInsert:
     case VirtualKey::kF12:
     case VirtualKey::kF9:  // the key of earlier versions
+    case VirtualKey::kF7:
     case VirtualKey::kF8:
     case VirtualKey::kF5:
     case VirtualKey::kF6: break;
@@ -225,6 +226,7 @@ bool OverlayKey(VirtualKey key, bool down) {
   switch (key) {
     case VirtualKey::kInsert: g_menu = !menu; break;
     case VirtualKey::kEscape: g_menu = false; break;
+    case VirtualKey::kF7: ToggleRayTracing(); break;
     case VirtualKey::kF8: ToggleLimit(); break;
     case VirtualKey::kF5: StepSensitivity(-1); break;
     case VirtualKey::kF6: StepSensitivity(1); break;

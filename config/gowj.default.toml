@@ -100,6 +100,18 @@ gowj_hdr = false
 gowj_hdr_paper_white = 200.0
 gowj_hdr_peak = 0.0
 
+# Ray tracing: shading in corners, bounced light, reflections, shadows, and the light of fire, explosions and muzzle
+# flashes. Needs a card with hardware ray tracing (DirectX Raytracing 1.1). F7 switches it in the game.
+# gowj_ray_quality: "low", "high" or "ultra" (more rays and bounces). gowj_ray_strength: 0.25 to 2. The rest switches single parts
+# off with 0.
+gowj_ray_tracing = false
+gowj_ray_quality = "high"
+gowj_ray_strength = 1.0
+gowj_ray_reflections = 1
+gowj_ray_shadows = 1
+gowj_ray_glass = 1
+gowj_ray_glow = 1
+
 # DLSS 5 Neural Rendering, experimental: GeForce RTX only, and you have to put your own copy of nvngx_dlssnr.dll
 # next to the game. The height is the number of lines the model works on: fewer is faster.
 gowj_neural = false

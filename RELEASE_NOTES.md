@@ -27,6 +27,10 @@
 - **Frame generation:** DLSS 2x, 3x and 4x on GeForce RTX, FSR on every card. The pictures are timed to the game's own motion and the refresh rate.
 - **Even motion:** the game used to measure its own frames up to a third too long or too short, so movement was uneven at any frame rate. It now gets an even time step.
 - **Button prompts** in the game's icons show your keys, Xbox buttons or PlayStation buttons, whichever you are using.
+- **Ray tracing.** Global illumination, reflections, shadows, ambient occlusion, glass and water, and rooms lit by fire and
+  gunshots. For every card with hardware ray tracing: GeForce RTX, Radeon RX 6000, Intel Arc or newer. Off by
+  default; **F7** compares.
+- **Linux and macOS.** An AppImage for Linux and an app for Macs with Apple silicon, with the same launcher.
 - **HDR output.** Fire, sparks and lamps use the brightness of an HDR screen.
 - **Neural rendering (experimental).** DLSS 5 with your own `nvngx_dlssnr.dll`, off by default.
 - **Direct mouse.** A leftover of the console's stick easing is gone, so the camera stops when the mouse stops. If turning
@@ -43,6 +47,8 @@
 
 ## Fixed
 
+- Hints during play name the key you have set for the action. Some named the wrong one, such as F for reloading.
+- A resolution chosen in the launcher after the first start stays.
 - The first start after an update, a new driver or a new card could show a black window for up to a minute. The stored
   graphics pipelines now survive updates.
 - The picture could freeze for good while the sound went on, most often in heavy fights or after Alt+Tab.

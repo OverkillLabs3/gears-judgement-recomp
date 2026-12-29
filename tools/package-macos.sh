@@ -77,7 +77,7 @@ done
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ln -s /Applications "$stage/Applications"
-image=$out/GearsOfWarJudgment-$version-arm64.dmg
+image=$out/GearsOfWarJudgment-$version-macos.dmg
 rm -f "$image"
 hdiutil create -volname "$name" -srcfolder "$stage" -format UDZO -ov "$image" > /dev/null
 echo "$image"

@@ -1,5 +1,6 @@
 // Project-local temporal-upscaling support: scene camera capture and frame dumps.
 #include <rex/graphics/d3d12/gowj_motion.h>
+#include <rex/graphics/d3d12/gowj_rays.h>
 #include <rex/graphics/d3d12/gowj_temporal.h>
 
 #include <wrl/client.h>
@@ -222,7 +223,9 @@ void BeginFrame(D3D12CommandProcessor& cp, uint32_t front_ptr) {
     g_dump_this_frame = false;
   }
   MotionBeginFrame();
+  g_state.scene_depth = nullptr;
   g_state.ended_camera = g_state.camera;
+  RaysBeginFrame(cp);
   g_state.ended_prev_camera = g_state.prev_camera;
   g_state.ended_frame = g_state.frame;
   g_state.ended_jittered = g_state.jitter_this_frame;
@@ -233,6 +236,7 @@ void BeginFrame(D3D12CommandProcessor& cp, uint32_t front_ptr) {
   g_state.ended_post_dst = g_state.post_dst;
   g_state.ended_post_endian = g_state.post_endian;
   g_state.post_dst = 0;
+  g_state.finished_dst = 0;
   g_state.depth_resolve_dst = 0;
   g_state.depth_dst_count = 0;
   g_state.color_resolve_dst = 0;
@@ -266,6 +270,7 @@ void NoteResolve(bool is_depth, uint32_t dst, uint32_t width, uint32_t height, u
     g_state.post_dst = dst;
     g_state.post_endian = endian;
   }
+  if (!is_depth && fmt == uint32_t(xenos::ColorFormat::k_2_10_10_10) && width == g_state.scene_w && height == g_state.scene_h) g_state.finished_dst = dst;
   if (is_depth) {
     g_state.depth_resolve_dst = dst;
     // The scene has the size of the picture that is shown. A large shadow map must not pass for it: what the game draws
@@ -307,7 +312,19 @@ static bool IsMainView(const RegisterFile& regs, const float* m) {
 }
 
 bool ShouldJitter(const RegisterFile& regs, uint64_t vs_float_bitmap0, const float* m) {
-  if (!g_state.jitter_this_frame) return false;
+  return g_state.jitter_this_frame && IsSceneDraw(regs, vs_float_bitmap0, m);
+}
+
+bool IsSceneSurface(const RegisterFile& regs) {
+  const auto format = regs.Get<reg::RB_COLOR_INFO>().color_format;
+  return regs.Get<reg::RB_SURFACE_INFO>().surface_pitch == g_state.scene_w &&
+         (format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
+          format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16) &&
+         std::fabs(2.0f * std::fabs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XSCALE)) - float(g_state.scene_w)) < 8.0f &&
+         std::fabs(2.0f * std::fabs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_YSCALE)) - float(g_state.scene_h)) < 8.0f;
+}
+
+bool IsSceneDraw(const RegisterFile& regs, uint64_t vs_float_bitmap0, const float* m) {
   if ((vs_float_bitmap0 & 0xF) != 0xF) return false;
   if (regs.Get<reg::RB_SURFACE_INFO>().surface_pitch != g_state.scene_w || !IsMainView(regs, m)) return false;
   // Once the camera of this frame is known the direction has to be the camera's.
@@ -403,18 +420,23 @@ int FindCameraMatrix(const float* vs_consts) {
 
 void OnDrawTextures(D3D12CommandProcessor& cp, D3D12TextureCache& tc, const RegisterFile& regs,
                     uint32_t used_mask) {
-  const bool upscale = UpscaleEnabled();
+  const bool upscale = UpscaleEnabled() || RaysEnabled(cp);
   if (!upscale && (!g_dump_this_frame || (g_depth_dumped && g_color_dumped))) return;
   for (uint32_t i = 0; i < 32; ++i) {
     if (!(used_mask & (1u << i))) continue;
     xenos::xe_gpu_texture_fetch_t tf = regs.GetTextureFetch(i);
     uint32_t base = uint32_t(tf.base_address) << 12;
+    if (g_state.finished_dst && base == g_state.finished_dst && tf.size_2d.width + 1 == g_state.scene_w && tf.size_2d.height + 1 == g_state.scene_h)
+      if (ID3D12Resource* r = tc.GetActiveTextureResource(i, nullptr, nullptr)) RaysNoteFinished(r);
     if (upscale) {
       bool is_depth_dst = false;
       for (uint32_t k = 0; k < g_state.depth_dst_count; ++k) is_depth_dst |= base == g_state.depth_dsts[k];
       if (is_depth_dst) {
         uint32_t w, h;
-        if (ID3D12Resource* r = tc.GetActiveTextureResource(i, &w, &h)) NoteDepthTexture(r);
+        if (ID3D12Resource* r = tc.GetActiveTextureResource(i, &w, &h)) {
+          NoteDepthTexture(r);
+          if (!g_state.scene_depth && w == g_state.scene_w * g_state.scale_x && h == g_state.scene_h * g_state.scale_y) g_state.scene_depth = r;
+        }
       } else if (g_state.color_resolve_dst && base == g_state.color_resolve_dst) {
         uint32_t w, h;
         (void)w;

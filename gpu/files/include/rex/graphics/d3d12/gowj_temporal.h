@@ -42,6 +42,7 @@ struct FrameState {
   uint32_t color_resolve_dst = 0;  // scene colour (non-frontbuffer colour resolve)
   uint32_t post_endian = 0, ended_post_endian = 0;
   uint32_t post_dst = 0, ended_post_dst = 0;  // copy of the finished picture before the HUD
+  uint32_t finished_dst = 0;  // the whole picture in high dynamic range
   uint32_t last_front = 0;
   uint32_t scale_x = 1, scale_y = 1;
   bool draw_jittered = false;  // the draw being recorded is world geometry for an upscaler
@@ -60,6 +61,7 @@ struct FrameState {
   float grain = 0.0f;       // strength of the film grain taken out of this frame
   bool grain_seen = false;
   float ended_grain = 0.0f;
+  ID3D12Resource* scene_depth = nullptr;  // this frame's, once the game has bound it as a texture
   uint32_t scene_w = 0, scene_h = 0;  // guest size of the scene depth, persists across frames
   uint32_t shown_w = 0, shown_h = 0;  // the size of the picture the game showed last, before any scaling
 };
@@ -87,6 +89,10 @@ bool Enabled();
 // drawn into the full-size scene surface. vs_float_bitmap0: first 64 bits of the vertex shader's float
 // constant bitmap; vs_consts: the vertex shader constants.
 bool ShouldJitter(const RegisterFile& regs, uint64_t vs_float_bitmap0, const float* vs_consts);
+// World geometry of the player's view, jittered or not.
+bool IsSceneDraw(const RegisterFile& regs, uint64_t vs_float_bitmap0, const float* vs_consts);
+// A draw that covers the whole scene picture in high dynamic range.
+bool IsSceneSurface(const RegisterFile& regs);
 // True for the first draw of a frame that applies film grain (the game's final full-screen pass) while an
 // upscaler runs. Remembers the strength (c3.w) for the upscaled picture.
 bool IsGrainPass(const RegisterFile& regs, uint64_t ps_float_bitmap0, uint32_t used_texture_mask);

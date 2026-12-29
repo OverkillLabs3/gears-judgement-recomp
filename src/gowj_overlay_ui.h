@@ -118,7 +118,7 @@ int Row(const char* label, const char* value, bool lit, bool can_down, bool can_
   ImGui::PopStyleVar();
   const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
   const float middle = (min.y + max.y) / 2;
-  const ImVec2 box_min(max.x - em * 7.2f, middle - frame / 2), box_max(max.x, middle + frame / 2);
+  const ImVec2 box_min(max.x - em * 8.4f, middle - frame / 2), box_max(max.x, middle + frame / 2);
   ImDrawList* draw = ImGui::GetWindowDrawList();
   if (ImGui::IsItemHovered()) draw->AddRectFilled(min, max, Col(ImGui::IsItemActive() ? ImGuiCol_HeaderActive : ImGuiCol_HeaderHovered));
   draw->AddText(ImVec2(min.x + s.FramePadding.x, middle - em / 2), Col(ImGuiCol_Text), label);
@@ -210,6 +210,19 @@ void ToggleLimit() {
 }
 
 #ifdef _WIN32
+// What is missing for ray tracing, or null.
+const char* NoRayTracing() {
+  const std::string status = Get("gowj_ray_status");
+  return status == "unsupported" ? "a card with hardware ray tracing" : status == "renderer" ? "the Fast renderer (launcher, Graphics)" : nullptr;
+}
+
+void ToggleRayTracing() {
+  if (const char* why = NoRayTracing()) return Notice(std::string("Ray tracing needs ") + why);
+  const bool on = Get("gowj_ray_tracing") == "true";
+  Set("gowj_ray_tracing", on ? "false" : "true");
+  Notice(on ? "Ray tracing off" : "Ray tracing on");
+}
+
 // NVIDIA's own files, which the player has to bring.
 bool HaveFile(const char* name) {
   std::error_code ec;
@@ -234,7 +247,7 @@ void DrawMenu(float top) {
   static const Name kUpscalers[] = {{"OFF", "off"}, {"AUTO", "auto"}, {"DLSS", "dlss"}, {"FSR", "fsr"}, {"FSR 3.1", "fsr3"}, {"XeSS", "xess"}};
   static const Name kLatency[] = {{"OFF", "off"}, {"ON", "on"}, {"BOOST", "boost"}};
 #endif
-  const float em = ImGui::GetFontSize(), margin = em / 2, width = em * 21.75f;
+  const float em = ImGui::GetFontSize(), margin = em / 2, width = em * 22.5f;
   const ImVec2 display = ImGui::GetIO().DisplaySize;
   bool open = true;
   ImGui::SetNextWindowPos(ImVec2(display.x - margin, top), ImGuiCond_Always, ImVec2(1, 0));
@@ -274,6 +287,32 @@ void DrawMenu(float top) {
     Toggle("Film grain", "gowj_film_grain");
 #ifdef _WIN32
     Toggle("HDR", "gowj_hdr");
+    if (const char* why = NoRayTracing()) {
+      ImGui::BeginDisabled();
+      Row("Ray tracing", "LOCKED", false, false, false, false);
+      ImGui::TextDisabled("  needs %s", why);
+      ImGui::EndDisabled();
+    } else {
+      Toggle("Ray tracing (F7)", "gowj_ray_tracing");
+    }
+    if (Get("gowj_ray_tracing") == "true" && !NoRayTracing()) {
+      static const Name kQuality[] = {{"LOW", "low"}, {"HIGH", "high"}, {"ULTRA", "ultra"}};
+      static const Option kStrength[] = {{"50%", 0.5}, {"75%", 0.75}, {"100%", 1}, {"150%", 1.5}, {"200%", 2}};
+      static const Option kPart[] = {{"OFF", 0}, {"ON", 1}};
+      const auto pick = [](const char* label, const char* name, const Option* options, int count, int plain) {
+        const int i = Choice(label, options, count, std::atof(Get(name).c_str()), plain);
+        if (i < 0) return;
+        char value[16];
+        std::snprintf(value, sizeof(value), "%g", options[i].value);
+        Set(name, value);
+      };
+      ChoiceOf("Ray tracing quality", "gowj_ray_quality", kQuality, 3, 1);
+      pick("Ray tracing strength", "gowj_ray_strength", kStrength, 5, 2);
+      pick("Traced reflections", "gowj_ray_reflections", kPart, 2, 0);
+      pick("Traced shadows", "gowj_ray_shadows", kPart, 2, 0);
+      pick("Glass and water", "gowj_ray_glass", kPart, 2, 0);
+      pick("Light from fire and shots", "gowj_ray_glow", kPart, 2, 0);
+    }
     if (HaveNeuralModel()) Toggle("Neural rendering", "gowj_neural");
     else Locked("Neural rendering", "nvngx_dlssnr.dll");
     if (HaveNeuralModel() && Get("gowj_neural") == "true") {

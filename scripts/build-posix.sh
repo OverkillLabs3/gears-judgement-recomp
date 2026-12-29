@@ -7,7 +7,7 @@
 # The first run downloads the ReXGlue SDK, compiles it, translates default.xex into C++ and compiles that.
 # Everything lands in out/. The packages (see BUILDING.md, "Linux and macOS"):
 #   Linux   out/linux/GearsOfWarJudgment-<v>-<arch>.AppImage
-#   macOS   out/macos/GearsOfWarJudgment-<v>-arm64.dmg
+#   macOS   out/macos/GearsOfWarJudgment-<v>-macos.dmg
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"

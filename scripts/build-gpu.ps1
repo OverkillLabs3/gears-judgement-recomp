@@ -93,7 +93,7 @@ if (-not (Test-Path $marker) -or (Get-Content $marker -Raw).Trim() -ne $want) {
     try {
         Run 'git checkout' { git checkout -f $SdkCommit }
         Run 'git clean' { git clean -fdq -e out }
-        Run 'git submodule update' { git submodule update --init --recursive --depth 1 --jobs 8 }
+        Run 'git submodule update' { git submodule update --init --recursive --force --depth 1 --jobs 8 }
         foreach ($p in $patchFiles) {
             Run "applying $($p.Name)" { git apply --ignore-whitespace --whitespace=nowarn $p.FullName }
         }

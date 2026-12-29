@@ -14,6 +14,7 @@ controls it. Settings can be changed in the launcher, some of them in game with 
 - [Frame generation](#frame-generation)
 - [Low latency](#low-latency)
 - [HDR](#hdr)
+- [Ray tracing](#ray-tracing)
 - [Neural rendering (experimental)](#neural-rendering-experimental)
 - [Automatic quality](#automatic-quality)
 - [Shader and pipeline cache](#shader-and-pipeline-cache)
@@ -76,7 +77,7 @@ the engine's own 62 fps cap then stays).
 ## In-game menu (Insert)
 
 **Insert** opens a menu with the settings that work without a restart: frame limit, upscaler, sharpness, film grain, HDR,
-low latency, mouse sensitivity, inverted look, mute and the overlay at start. Use the mouse, or the arrow keys and Enter. **Insert** or
+ray tracing, low latency, mouse sensitivity, inverted look, mute and the overlay at start. Use the mouse, or the arrow keys and Enter. **Insert** or
 **Escape** closes it. The game gets no keyboard or mouse input while it is open. SMAA and FSR stay on behind it, so a
 change shows at once. It is saved to `config/gowj.toml`.
 
@@ -277,6 +278,49 @@ only knows ordinary brightness, so the highlights are extended from its picture,
 |---|---|---|
 | `gowj_hdr_paper_white` | `200` | Brightness of ordinary white and the HUD in nits. |
 | `gowj_hdr_peak` | `0` | Brightest highlights in nits; `0` asks the screen. |
+
+## Ray tracing
+
+`gowj_ray_tracing = true`, *Ray tracing* in the launcher (Graphics) or the menu, or **F7** in the game to switch it on and off for
+a comparison. It needs the Fast renderer and a card with hardware ray tracing (DirectX Raytracing 1.1): GeForce RTX, Radeon RX 6000,
+Intel Arc or newer. Nothing of it is made for one maker.
+
+The light of the game is baked into its levels, and that light stays the source. Rays are traced through the real triangles of the
+level, with their textures, bumps and holes, on the screen or not:
+
+- **Global illumination**: light bounces from surface to surface, takes on their colours and fills the shade. As many bounces as it takes.
+- **Ambient occlusion**: corners, cracks and the space under things get darker by what is around them. This takes the place of the
+  game's own.
+- **Reflections**: polished floors, metal and armour mirror the room, following the grain and bumps of their material.
+- **Shadows**: characters cast a traced shadow from the same light the game uses, sharp at their feet and softer further away.
+- **Glass and water**: they mirror what is around them and bend what is behind them, and ripples throw moving lines of light on what is
+  close to the water.
+- **Light from fire and shots**: flames, explosions, muzzle flashes and glowing signs light the room and cast shadows. In the original
+  they only light characters.
+
+| Setting | Values | |
+|---|---|---|
+| `gowj_ray_quality` | `"low"`, `"high"`, `"ultra"` | a ray for every nine pixels, for every four, or four paths of up to three bounces for every four |
+| `gowj_ray_strength` | `0.25` to `2` | how strongly bounced light, reflections and fire show |
+| `gowj_ray_reflections` | `1`, `0` | reflections |
+| `gowj_ray_shadows` | `1`, `0` | shadows; `0` keeps the game's own |
+| `gowj_ray_glass` | `1`, `0` | glass and water |
+| `gowj_ray_glow` | `1`, `0` | light from fire and shots |
+
+What it does not do: the sun and lamps of a level are part of its baked light, so their shadows on walls and floors stay the baked ones.
+Characters behind the camera are not mirrored, because the game does not draw them. The noise filter is this project's own and runs on
+every card; NVIDIA's Ray Reconstruction is not used.
+
+Measured on an RTX 5070 Ti in the hall of the museum, without frame generation:
+
+| | 4K drawn in full (DLAA) | 4K from 1440p (DLSS) |
+|---|---|---|
+| off | 123 fps | 159 fps |
+| low | 86 fps | 123 fps |
+| high | 68 fps | 111 fps |
+| ultra | 44 fps | 88 fps |
+
+It needs about 0.8 GB of video memory more when the game draws at 1440p, and somewhat more than that at 4K.
 
 ## Neural rendering (experimental)
 

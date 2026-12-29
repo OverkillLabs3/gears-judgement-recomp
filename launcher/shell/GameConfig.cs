@@ -230,10 +230,23 @@ public sealed partial class SettingsFile
         int at = Find(key, out int end);
         if (value == null) { if (at >= 0) lines.RemoveAt(at); return; }
         var line = ini ? key[(key.IndexOf('.') + 1)..] + "=" + value : key + " = " + value;
-        if (at >= 0) { lines[at] = line; return; }
+        if (at >= 0 && !InManagedBlock(at)) { lines[at] = line; return; }
         if (!ini) { lines.Insert(0, line); return; }
         if (end < 0) { if (lines.Count != 0) lines.Add(""); lines.Add("[" + key[..key.IndexOf('.')] + "]"); end = lines.Count; }
         lines.Insert(end, line);
+    }
+
+    // The game rewrites what is between "# >>>" and "# <<<" at every start. A choice made here belongs above it, where the
+    // game leaves it alone.
+    private bool InManagedBlock(int at)
+    {
+        bool inside = false;
+        for (int i = 0; i < at; ++i)
+        {
+            if (lines[i].StartsWith("# >>>", StringComparison.Ordinal)) inside = true;
+            else if (lines[i].StartsWith("# <<<", StringComparison.Ordinal)) inside = false;
+        }
+        return inside;
     }
 
     public void Save()

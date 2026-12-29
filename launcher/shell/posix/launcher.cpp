@@ -470,7 +470,7 @@ struct Launcher {
         updating = std::thread([this] { update = updater::Check(game); updateDone = true; });
     }
     void StartUpdate() {
-        const std::string target = updater::AppImage();
+        const std::string target = updater::Target();
         if (target.empty() || update->url.empty()) { SDL_OpenURL(("https://github.com/" + game.repository + "/releases/latest").c_str()); return; }
         if (dirty && !Save()) return;
         updateState = Update::Installing;
@@ -642,11 +642,7 @@ struct Launcher {
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        if (updateState == Update::Installed) {
-            const std::string target = updater::AppImage();
-            unsetenv("LD_LIBRARY_PATH");
-            execl(target.c_str(), target.c_str(), nullptr);
-        }
+        if (updateState == Update::Installed) updater::Restart(updater::Target());
         return 0;
     }
 };

@@ -129,6 +129,8 @@ bool Init(D3D12CommandProcessor& cp) {
     return false;
   void* mapped = nullptr;
   if (FAILED(s.zeros->Map(0, nullptr, &mapped))) return false;
+  s.positions->SetName(L"motion positions");
+  s.counters->SetName(L"motion counters");
   std::memset(mapped, 0, kMaxDraws * 16);
   s.zeros->Unmap(0, nullptr);
 

@@ -322,6 +322,15 @@ void AddTips(std::vector<Edit>* e, const CoalescedOptions& o) {
   };
   for (const auto& m : map)
     e->push_back({Edit::kReplaceSub, "Subtitles.int", "Subtitles", "LoadingMovie_", std::string(m.first) + "|" + m.second});
+  // The hints during play name the action, and the game would look up the pad button for it.
+  const auto hint = [&](const std::string& command, const std::string& key) {
+    for (const char* end : {">", "/>"})
+      e->push_back({Edit::kReplaceSub, "GearGame.int", "TUTORIALS", "", "<Controller:" + command + end + "|" + key});
+  };
+  for (const BindingChoice& bc : o.bindings)
+    if (!bc.keys.empty()) hint(bc.command, "[" + FriendlyKeyName(bc.keys.front()) + "]");
+  hint("GBA_Movement", "[WASD]");
+  hint("GBA_LookX", "[Mouse]");
 }
 
 void AddBindings(std::vector<Edit>* e, const CoalescedOptions& o) {
@@ -797,9 +806,17 @@ CoalescedOptions OptionsFromConfig(const std::filesystem::path& config, bool low
       const std::string v = get(cfg);
       return KeyLabel(v.empty() ? std::string(def) : v, shown);
     };
-    const std::string a = L("keybind_a", "Return,Space", "Enter");
+    // A button that is also an action in play: the key that does both, where there is one.
+    auto both = [&](const char* cfg, const char* def, const char* action, const char* action_def) {
+      const std::string pad = get(cfg), play = get(action);
+      const std::string list = "," + (pad.empty() ? std::string(def) : pad) + ",";
+      std::string key = play.empty() ? std::string(action_def) : play;
+      key = FriendlyKeyName(key.substr(0, key.find(',')));
+      return list.find("," + key + ",") != std::string::npos ? "[" + key + "]" : KeyLabel(list.substr(1), def);
+    };
+    const std::string a = both("keybind_a", "Return,Space", "bind_action", "SpaceBar");
     const std::string b = L("keybind_b", "Backspace", "Backspace");
-    const std::string x = L("keybind_x", "R", "R");
+    const std::string x = both("keybind_x", "R,E", "bind_pickup", "E");
     const std::string y = L("keybind_y", "Y", "Y");
     const std::string lb = L("keybind_left_shoulder", "Q", "Q");
     const std::string rb = L("keybind_right_shoulder", "F", "F");

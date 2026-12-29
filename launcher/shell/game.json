@@ -721,6 +721,171 @@
      ]
     },
     {
+     "Title": "Ray tracing",
+     "Note": "In the game F7 switches it on and off for a comparison.",
+     "Settings": [
+      {
+       "Id": "rays",
+       "Label": "Ray tracing",
+       "Hint": "Traced reflections, shadows, global illumination, ambient occlusion, glass and water, and rooms lit by fire and gunshots. Needs a card with hardware ray tracing: GeForce RTX, Radeon RX 6000, Intel Arc or newer.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_ray_tracing": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_ray_tracing": "true"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "rayquality",
+       "Label": "Quality",
+       "Hint": "Low costs about half of High. Ultra follows four light paths of up to three bounces where High follows one, and costs about twice as much.",
+       "Kind": "choice",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Low",
+         "Set": {
+          "gowj_ray_quality": "\"low\""
+         }
+        },
+        {
+         "Text": "High",
+         "Set": {
+          "gowj_ray_quality": "\"high\""
+         }
+        },
+        {
+         "Text": "Ultra",
+         "Set": {
+          "gowj_ray_quality": "\"ultra\""
+         }
+        }
+       ],
+       "Show": "rays=1",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "raystrength",
+       "Label": "Strength",
+       "Hint": "How strongly bounced light, reflections and fire show.",
+       "Kind": "slider",
+       "Key": "gowj_ray_strength",
+       "Minimum": 25,
+       "Maximum": 200,
+       "Step": 25,
+       "Default": 100,
+       "Unit": "%",
+       "Scale": 0.01,
+       "Format": "0.####",
+       "Show": "rays=1",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "rayreflections",
+       "Label": "Reflections",
+       "Hint": "Polished floors, metal and armour mirror what is around them.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_ray_reflections": "0"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_ray_reflections": "1"
+         }
+        }
+       ],
+       "Show": "rays=1",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "rayshadows",
+       "Label": "Shadows",
+       "Hint": "Sharp where a character stands, softer further away. Off keeps the shadows of the game.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_ray_shadows": "0"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_ray_shadows": "1"
+         }
+        }
+       ],
+       "Show": "rays=1",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "rayglass",
+       "Label": "Glass and water",
+       "Hint": "They mirror and bend what is around them, and water throws moving light on what is near.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_ray_glass": "0"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_ray_glass": "1"
+         }
+        }
+       ],
+       "Show": "rays=1",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "rayglow",
+       "Label": "Light from fire and shots",
+       "Hint": "Explosions, flames and muzzle flashes light the room.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_ray_glow": "0"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_ray_glow": "1"
+         }
+        }
+       ],
+       "Show": "rays=1",
+       "WindowsOnly": true
+      }
+     ]
+    },
+    {
      "Title": "Scene detail",
      "Settings": [
       {

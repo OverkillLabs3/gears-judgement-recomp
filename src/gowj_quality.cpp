@@ -310,7 +310,9 @@ QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::pa
 
   const bool nvidia = p.vendor == 0x10DE;
   // The native renderer only exists in the patched plugin (gpu\\patches); the stock one ignores its settings.
-  q.native = config_path.empty() || Lower(ConfigValue(config_path, "gowj_renderer")) != "standard";
+  // Ray tracing is part of it and brings it along.
+  q.native = config_path.empty() || Lower(ConfigValue(config_path, "gowj_renderer")) != "standard" ||
+             Lower(ConfigValue(config_path, "gowj_ray_tracing")) == "true";
   int base;
   std::string why;
   if (!p.ok) {

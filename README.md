@@ -61,7 +61,17 @@ your game folder and press **Play**.
 - The first start compiles the shaders of the whole game in the background. A line at the bottom of the picture shows how far
   it is, and you can play meanwhile.
 - The renderer is Vulkan. It has SMAA, FSR 1, the frame limiter, the overlay and the menu. DLSS, XeSS, the newer FSR
-  versions, frame generation and HDR are only in the Windows version.
+  versions, frame generation, HDR and ray tracing are only in the Windows version.
+
+### macOS
+
+For Apple silicon with macOS 13.3 or newer: `GearsOfWarJudgment-<version>-macos.dmg`. Open it, drag the app into your
+Applications folder, start it, choose your game folder and press **Play**.
+
+- The app is not signed with an Apple developer certificate, so macOS asks the first time: *System Settings > Privacy &
+  Security > Open Anyway*.
+- It is a native ARM program with the Vulkan renderer on top of Metal (MoltenVK), and has the same picture options as on Linux.
+- It was played on a MacBook Air M1 only, at 720p with 40 to 70 frames per second. 1440p is for faster Macs.
 
 ## What is in it
 
@@ -70,7 +80,7 @@ your game folder and press **Play**.
 | **Keyboard and mouse** | Real keyboard and mouse input into the game's own controls (no gamepad emulation in play), fully rebindable, with raw mouse look: no smoothing, no acceleration, frame-rate independent. Menus work with the mouse and show keyboard prompts. Xbox and other controllers work too. |
 | **Frame limiter and unlock** | Default 60 fps with evenly spaced frames. Set **Frame limit: Unlocked** in the launcher for a fully unlocked frame rate (it also turns vsync off). **F8** switches the limiter off and on in game. The game's own 62 fps cap is lifted when unlocked. |
 | **Launcher** | Every setting and key binding in one window, with **Play**. It shows **Update** when a new release is out and installs it; settings and saves stay. **Check for new versions** on the General page turns that off. |
-| **In-game menu** | **Insert** opens it: frame limit, upscaler, sharpness, film grain, HDR, low latency, mouse, sound. A change shows at once and is saved. |
+| **In-game menu** | **Insert** opens it: frame limit, upscaler, sharpness, film grain, HDR, ray tracing, low latency, mouse, sound. A change shows at once and is saved. |
 | **Performance overlay** | **F12** shows frame rate and frame time; pressed again it adds 1% and 0.1% lows and a frame time graph. |
 | **Up to 4K** | The game can draw at 720p (original), 1440p or 4K, with correct colours at each. |
 | **Ultrawide** | 21:9, 32:9 and 16:10 screens are filled with more of the world, not a stretched or cropped picture. The HUD keeps its shape. |
@@ -78,6 +88,7 @@ your game folder and press **Play**.
 | **Frame generation** | DLSS 2x, 3x and 4x on GeForce RTX, FSR on every card, timed to the game's own motion and the refresh rate. |
 | **Reflex, Anti-Lag 2, XeLL** | 13.5 ms from input to finished picture instead of 44 ms at 60 FPS. |
 | **HDR** | Fire, sparks and lamps use the brightness of an HDR screen. |
+| **Ray tracing** | Global illumination, reflections, shadows, ambient occlusion, glass and water, and rooms lit by fire and gunshots, on any card with hardware ray tracing. **F7** compares. |
 | **Neural rendering** | Experimental DLSS 5, with your own NVIDIA file. |
 | **SMAA + FSR 1** | For integrated graphics, or when the upscaler is off. |
 | **Lighter Low level** | Only on the **Low** quality level, the engine's heaviest effects (dynamic lights and shadows, decals, bloom, depth of field, ambient occlusion and similar) are turned off to help weak graphics cards and handhelds. Medium and High are never touched, and the game folder is not modified. It can be switched off in the launcher. |
@@ -118,7 +129,7 @@ as you use them.
 Every one of these can be changed in the launcher (the **Controls** page: click an
 action, then press the new key or mouse button; right-click adds a second key) or by hand in
 `config/gowj.toml`, for example `bind_reload = "R,ThumbMouseButton"`. The list of setting names is
-in the file's Controls section. **Insert** (menu), **F12** (overlay), **F8** (frame limit), **F5** and **F6**
+in the file's Controls section. **Insert** (menu), **F12** (overlay), **F7** (ray tracing), **F8** (frame limit), **F5** and **F6**
 (mouse sensitivity) and **F1** (release the mouse) are taken. A key can only do one thing: a key used elsewhere moves to the
 action you give it.
 
