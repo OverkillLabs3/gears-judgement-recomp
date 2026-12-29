@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -48,11 +49,34 @@ uint64_t g_newest = 0;  // newest frame with a turn
 double g_angle[2][64]{};
 uint64_t g_angle_frame[64]{};
 Fit g_fit[2];
+double g_view[2][64]{};        // where the game pointed the camera of a frame
+uint64_t g_view_frame[64]{};
+int64_t g_view_offset = 0;     // the real number of a finished frame, less the counted one
 double g_basis[9]{}, g_position[3]{};
 uint64_t g_last = 0;
 double g_normal[9]{}, g_right[3]{}, g_hang[3]{};  // least squares for the camera's place in its own axes
 
 double Wrap(double a) { return a > kPi ? a - 2 * kPi : a < -kPi ? a + 2 * kPi : a; }
+
+// Finished frames are only counted, and the count is off by a frame now and then. The camera of the picture tells which of
+// the game's frames it really is; while the camera stands still, any answer will do.
+uint64_t FrameOfView(const double angle[2], uint64_t counted) {
+  const uint64_t started = rex::glue::LatencyFrame();
+  int64_t best = INT64_MAX;
+  int same = 0;
+  for (uint64_t f = started > 14 ? started - 14 : 1; f <= started; ++f) {
+    if (g_view_frame[f % 64] != f) continue;
+    if (std::fabs(Wrap(g_view[0][f % 64] - angle[0])) > 2.5e-4 || std::fabs(g_view[1][f % 64] - angle[1]) > 2.5e-4) continue;
+    ++same;
+    const int64_t offset = int64_t(f) - int64_t(counted);
+    if (best == INT64_MAX || std::abs(offset - g_view_offset) < std::abs(best - g_view_offset)) best = offset;
+  }
+  if (best != INT64_MAX) {
+    g_view_offset = best;
+    if (same == 1) rex::glue::LatencyTrueFrame(counted, uint64_t(int64_t(counted) + best));  // a camera at rest proves nothing
+  }
+  return uint64_t(std::max<int64_t>(1, int64_t(counted) + g_view_offset));
+}
 
 // Rows: right, up, forward.
 void Basis(const float* vp, double b[9]) {
@@ -83,7 +107,7 @@ bool Solve(const double m[9], const double r[3], double out[3]) {
 }
 
 // The turn in radians that a picture of frame `frame`, drawn with this camera, does not contain yet.
-bool Behind(uint64_t frame, const double angle[2], double out[2]) {
+bool Behind(uint64_t frame, const double angle[2], double out[2], double most = 0.2) {
   bool any = false;
   const double age = rex::glue::LatencySinceInput(frame);
   for (int a = 0; a < 2; ++a) {
@@ -94,16 +118,30 @@ bool Behind(uint64_t frame, const double angle[2], double out[2]) {
     out[a] = units * f.gain;
     // The speed over the last frames in which the stick stood where it does now.
     const double held = g_stick[a][frame % 64], now = g_stick_now[a];
-    if (std::fabs(held) > 0.2 && Units(a, frame + uint64_t(f.lag) - 2) == 0 && age < 0.1) {
+    if (std::fabs(held) > 0.2 && Units(a, frame + uint64_t(f.lag) - 2) == 0 && age < 0.25) {
       uint64_t first = frame;
-      while (first > frame - 10 && g_angle_frame[(first - 1) % 64] == first - 1 && std::fabs(g_stick[a][(first - 1) % 64] - held) < 0.1) --first;
+      for (uint64_t f = frame - 1; f > frame - 12 && f > 0; --f) {
+        if (g_angle_frame[f % 64] != f) continue;  // not every number becomes a picture
+        if (std::fabs(g_stick[a][f % 64] - held) >= 0.1) break;
+        first = f;
+      }
       const double time = rex::glue::LatencySinceInput(first) - age;
       if (frame - first >= 3 && time > 0.005) {
         const double speed = Wrap(angle[a] - g_angle[a][first % 64]) / time;
         if (std::fabs(speed) < 8) out[a] += speed * std::min(age, time) * std::clamp(now / held, 0.0, 1.0);
       }
     }
-    out[a] = std::clamp(out[a], a ? -0.12 : -0.2, a ? 0.12 : 0.2);
+#ifdef GOWJ_DEV_TOOLS
+    if (a == 0 && std::fabs(now) > 0.2 && std::fabs(out[a]) < 1e-4) {
+      static int said = 0;
+      if (said++ % 40 == 0) {
+        std::string l;
+        for (uint64_t k = frame - 6; k <= frame + 1; ++k) l += std::to_string(g_angle_frame[k % 64] == k) + "/" + std::to_string(int(g_stick[a][k % 64] * 100)) + "/" + std::to_string(g_view_frame[k % 64] == k) + " ";
+        REXLOG_WARN("NOPREDICT frame {} started {} offset {} held {:.2f} units {} age {:.3f}: seen/stick/view {}", frame, rex::glue::LatencyFrame(), g_view_offset, held, Units(a, frame + uint64_t(f.lag) - 2), age, l);
+      }
+    }
+#endif
+    out[a] = std::clamp(out[a], a ? -0.6 * most : -most, a ? 0.6 * most : most);
     any |= std::fabs(out[a]) > 1e-4;
   }
   return any;
@@ -179,13 +217,45 @@ bool AimStickHeld() {
   return std::fabs(g_stick_now[0]) > 0.15 || std::fabs(g_stick_now[1]) > 0.15;
 }
 
+void AimView(int pitch, int yaw) {
+  const uint64_t frame = LatencyFrame();
+  std::lock_guard lock(g_mu);
+  constexpr double kUnit = kPi / 32768;
+  g_view[0][frame % 64] = Wrap(double(yaw & 0xFFFF) * kUnit);
+  g_view[1][frame % 64] = double(int16_t(pitch)) * kUnit;
+  g_view_frame[frame % 64] = frame;
+}
+
 void AimCamera(uint64_t frame, const float* camera) {
   std::lock_guard lock(g_mu);
   double b[9];
   Basis(camera, b);
   const double position[3] = {-camera[16], -camera[17], -camera[18]};
   const double angle[2] = {std::atan2(b[7], b[6]), std::asin(std::clamp(b[8], -1.0, 1.0))};
+  frame = FrameOfView(angle, frame);
   const uint64_t f = frame % 64;
+#ifdef GOWJ_DEV_TOOLS
+  // Test: how evenly the camera turns from one of the game's frames to the next while the stick or mouse turns it.
+  {
+    static double last = 0, sum = 0, square = 0;
+    static int n = 0;
+    static std::string first;
+    const double step = Wrap(angle[0] - last) * 180 / kPi;
+    last = angle[0];
+    if (std::fabs(step) > 0.01 && std::fabs(step) < 20) {
+      sum += step;
+      square += step * step;
+      if (n < 24) first += std::to_string(int(std::lround(step * 1000))) + " ";
+      if (++n == 120) {
+        const double mean = sum / n;
+        REXLOG_WARN("EVEN turn: {:.3f} degrees a frame, spread {:.0f}%: {}", mean, 100 * std::sqrt(std::max(0.0, square / n - mean * mean)) / std::fabs(mean), first);
+        sum = square = 0;
+        n = 0;
+        first.clear();
+      }
+    }
+  }
+#endif
   g_angle_frame[f] = frame;
   for (int a = 0; a < 2; ++a) g_angle[a][f] = angle[a];
   // The turns of the two frames after this one may not be known yet, so what is fitted is a little older.
@@ -293,6 +363,27 @@ void AimCamera(uint64_t frame, const float* camera) {
   g_last = frame;
 }
 
+// `turn` is what a picture lacks to the newest aim, and it cannot grow without end: scenery beside the character bends by it.
+// So small movements are followed at once and in full, and in a fast turn the pictures get the same lead all the time, which
+// leaves their own even motion as it is.
+static void Limit(const float* vp, double turn[2]) {
+  // Never more than 20 pixels at 4K, zoomed in or not.
+  const auto scale = [&](int i) { return std::sqrt(double(vp[i]) * vp[i] + double(vp[4 + i]) * vp[4 + i] + double(vp[8 + i]) * vp[8 + i]); };
+  const double most = 0.0104 / std::max(scale(0) / std::max(scale(3), 1e-9), 0.2);
+  const double size = std::hypot(turn[0], turn[1]) / most;
+  if (size > 1e-6)
+    for (int a = 0; a < 2; ++a) turn[a] *= std::tanh(size) / size;
+  // A mouse moves in counts, and a slow one in few of them. Smoothed over 12 ms the lead does not shake, and the pictures are as
+  // quick to follow as without (measured: 19 ms behind the mouse either way, 44 ms without the warp).
+  static double lead[2] = {}, last = 0;
+  LARGE_INTEGER f, t;
+  QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&t);
+  const double now = double(t.QuadPart) / double(f.QuadPart), part = now - last > 0.1 ? 1.0 : 1.0 - std::exp((last - now) / 0.012);
+  last = now;
+  for (int a = 0; a < 2; ++a) turn[a] = lead[a] += (turn[a] - lead[a]) * part;
+}
+
 // Called by the plugin right before the picture goes out, on the graphics thread: vp is the camera it was drawn
 // with, target receives Turn's matrix to the camera of this moment. False: the picture is right as it is.
 static bool Target(const float* vp, float* target) {
@@ -302,9 +393,57 @@ static bool Target(const float* vp, float* target) {
   double b[9], turn[2];
   Basis(vp, b);
   const double angle[2] = {std::atan2(b[7], b[6]), std::asin(std::clamp(b[8], -1.0, 1.0))};
-  if (!Behind(frame, angle, turn)) return false;
-  Turn(vp, turn, g_hang, target);
+  Behind(FrameOfView(angle, frame), angle, turn, 1.0);
+  Limit(vp, turn);
+  if (std::fabs(turn[0]) + std::fabs(turn[1]) < 1e-4) return false;
+  // NVIDIA's warp knows the depth of everything and turns the camera about its pivot. The built-in one turns it on the spot.
+  static const double kNone[3] = {0, 0, 0};
+  Turn(vp, turn, rex::cvar::GetFlagByName("gowj_frame_warp_test") == "nvidia" ? g_hang : kNone, target);
   return true;
+}
+
+uint64_t AimFrame(uint64_t counted, const float* vp) {
+  std::lock_guard lock(g_mu);
+  double b[9];
+  Basis(vp, b);
+  const double angle[2] = {std::atan2(b[7], b[6]), std::asin(std::clamp(b[8], -1.0, 1.0))};
+  return FrameOfView(angle, counted);
+}
+
+constexpr double kOnTheSpot[3] = {0, 0, 0};
+
+bool AimTurn(uint64_t frame, const float* vp, double before, double when, float* target) {
+  std::lock_guard lock(g_mu);
+  if (!frame) return false;
+  double b[9], turn[2] = {0, 0}, back[2] = {0, 0};
+  Basis(vp, b);
+  const double angle[2] = {std::atan2(b[7], b[6]), std::asin(std::clamp(b[8], -1.0, 1.0))};
+  Behind(frame, angle, turn, 1.0);
+  if (before > 0)
+    for (uint64_t f = frame - 1; f > 0 && f > frame - 4; --f) {
+      if (g_angle_frame[f % 64] != f) continue;
+      for (int a = 0; a < 2; ++a)
+        if (const double step = Wrap(angle[a] - g_angle[a][f % 64]); std::fabs(step) < 0.25) back[a] = -step * before;
+      break;
+    }
+#ifdef GOWJ_DEV_TOOLS
+  const double aim = turn[0];
+#endif
+  for (int a = 0; a < 2; ++a) turn[a] -= back[a];
+  Limit(vp, turn);
+#ifdef GOWJ_DEV_TOOLS
+  {
+    static std::string line;
+    static int seen = 0;
+    char c[120];
+    std::snprintf(c, sizeof c, "%.2f,%.5f,%.5f,%.5f,%.2f ", std::fmod(when, 1000.0) * 1000, angle[0] + aim, angle[0] + back[0], angle[0] + back[0] + turn[0], before);
+    line += c;
+    if (++seen % 40 == 0) REXLOG_WARN("AIMLOG {}", line);
+    if (seen % 40 == 0) line.clear();
+  }
+#endif
+  Turn(vp, turn, kOnTheSpot, target);
+  return std::fabs(turn[0]) + std::fabs(turn[1]) > 1e-4;
 }
 
 void AimConnect() {
@@ -320,8 +459,11 @@ void AimConnect() {
 namespace rex::glue {
 void AimMouse(int, uint64_t, double) {}
 void AimStick(uint64_t, double, double) {}
+void AimView(int, int) {}
 bool AimStickHeld() { return false; }
 void AimCamera(uint64_t, const float*) {}
+bool AimTurn(uint64_t, const float*, double, double, float*) { return false; }
+uint64_t AimFrame(uint64_t counted, const float*) { return counted; }
 void AimConnect() {}
 }  // namespace rex::glue
 

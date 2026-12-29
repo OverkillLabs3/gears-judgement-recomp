@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <mutex>
 
 #include <rex/ui/d3d12/d3d12_api.h>
 
@@ -18,6 +19,8 @@ struct DlssEval {
   float frame_ms = 16.7f;
 };
 
+// NVIDIA's library is not made for several threads: the game's frames and the made-up ones come from different ones.
+std::recursive_mutex& NgxMutex();
 bool DlssCompiledIn();
 bool DlssInit(ID3D12Device* device);
 bool DlssEvaluate(ID3D12GraphicsCommandList* list, const DlssEval& eval);

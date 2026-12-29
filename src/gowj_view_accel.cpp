@@ -188,7 +188,6 @@ void EaseLook(uint8_t* base, uint32_t self, bool ease) {
 template <int kAxis, uint32_t kAxisOff, uint32_t kTimerOff, PPCFunc** kOrig>
 void Hook(PPCContext& ctx, uint8_t* base) {
   const uint32_t self = ctx.r3.u32;
-  rex::glue::LatencyNoteGameThread();
   ProbeSelfOnce(base, self);
   const bool strip = self && !REXCVAR_GET(mnk_view_accel) && GowjRawLookLive();
   const uint32_t raw = self ? LoadRaw(base, self + kAxisOff) : 0;

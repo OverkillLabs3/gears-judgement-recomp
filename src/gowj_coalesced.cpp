@@ -18,8 +18,7 @@
 #include <vector>
 
 REXCVAR_DEFINE_STRING(gowj_prompts, "auto", "input",
-                      "Prompt glyphs: auto (keyboard labels unless a gamepad is connected at launch), "
-                      "keyboard or controller.");
+                      "Button prompts: auto (the device in use), keyboard, controller (Xbox) or playstation.");
 REXCVAR_DEFINE_STRING(gowj_draw_distance, "auto", "gfx",
                       "How far the game draws objects: auto (the quality level chooses: Low 50%, Medium 75%, "
                       "High the game's own distance; shorter is a large speed-up on slow PCs), or a factor "
@@ -279,8 +278,8 @@ void AddHighDetail(std::vector<Edit>* e) {
   for (const char* group : {"TEXTUREGROUP_WorldSpecular", "TEXTUREGROUP_VehicleSpecular", "TEXTUREGROUP_CharacterSpecular",
                             "TEXTUREGROUP_WeaponSpecular"})
     e->push_back({Edit::kReplaceSub, kEngine, "SystemSettings", group, "MinMagFilter=linear|MinMagFilter=aniso"});
-  for (const char* group : {"TEXTUREGROUP_WorldSpecular", "TEXTUREGROUP_VehicleSpecular", "TEXTUREGROUP_Effects"})
-    e->push_back({Edit::kReplaceSub, kEngine, "SystemSettings", group, "LODBias=1|LODBias=0"});
+  // The LODBias=1 of some groups stays: their largest pictures are not on the disc, and asking for them turns blood,
+  // muzzle flashes and fire into black boxes.
 }
 
 // Loading-screen tips name pad buttons in parentheses: "press (X) to revive a downed squadmate".
@@ -306,6 +305,14 @@ void AddTips(std::vector<Edit>* e, const CoalescedOptions& o) {
       if (bc.command == command && !bc.keys.empty()) return "[" + FriendlyKeyName(bc.keys.front()) + "]";
     return std::string("[") + fallback + "]";
   };
+  const std::pair<const char*, std::string> pad[] = {
+      {"(A)", "[Cross]"}, {"(B)", "[Circle]"}, {"(X)", "[Square]"}, {"(Y)", "[Triangle]"}, {"(LB)", "[L1]"}, {"(RB)", "[R1]"},
+      {"(LT)", "[L2]"},   {"(RT)", "[R2]"},    {"(BACK)", "[Share]"}, {"(START)", "[Options]"}};
+  if (o.playstation) {
+    for (const auto& m : pad)
+      e->push_back({Edit::kReplaceSub, "Subtitles.int", "Subtitles", "LoadingMovie_", std::string(m.first) + "|" + m.second});
+    return;
+  }
   const std::pair<const char*, std::string> map[] = {
       {"(A)", first("GBA_MoveAction", "Space")}, {"(B)", first("GBA_Melee", "F")},
       {"(X)", first("GBA_Pickup", "E")},         {"(Y)", first("GBA_SwitchWeapon", "1")},
@@ -633,6 +640,7 @@ CoalescedResult PrepareCoalescedOverrides(const std::filesystem::path& game_root
           p = bar + 1;
         }
         if (f.size() == 4) edits.push_back({Edit::kSet, f[0], f[1], f[2], f[3]});
+        if (f.size() == 5) edits.push_back({Edit::kReplaceSub, f[0], f[1], f[2], f[3] + "|" + f[4]});
       }
       groups += "extra ";
     }
@@ -703,13 +711,12 @@ namespace {
 // Auto prompts follow the device used last session (written by the key pump, see gowj_native_input.cpp):
 // keyboard and mouse unless the last thing used was a controller. A plugged-in controller alone no longer
 // switches the menus to controller art for someone playing on the keyboard.
-bool LastDeviceWasKeyboard() {
+std::string LastDevice() {
   const std::filesystem::path base = rex::glue::LocalDataDir();
-  if (base.empty()) return true;
   std::ifstream in(base / "user" / "last_device.txt");
   std::string v;
-  if (!(in >> v)) return true;
-  return v != "pad";
+  if (base.empty() || !(in >> v) || (v != "pad" && v != "playstation")) return "kbm";
+  return v;
 }
 
 bool AnyPhysicalGamepad() {
@@ -784,7 +791,7 @@ CoalescedOptions OptionsFromConfig(const std::filesystem::path& config, bool low
   auto get = [&](const char* k) { return config.empty() ? std::string() : ReadTomlValue(config, k); };
   std::string mode = get("gowj_prompts");
   if (mode.empty()) mode = "auto";
-  const bool keyboard = mode == "keyboard" || (mode == "auto" && LastDeviceWasKeyboard());
+  const bool keyboard = mode == "keyboard" || (mode == "auto" && LastDevice() == "kbm");
   if (keyboard) {
     auto L = [&](const char* cfg, const char* def, const char* shown) {
       const std::string v = get(cfg);
@@ -812,6 +819,15 @@ CoalescedOptions OptionsFromConfig(const std::filesystem::path& config, bool low
         {"Controller_ArrowDown", "[Down]"},      {"Controller_ArrowLeft", "[Left]"},
         {"Controller_ArrowRight", "[Right]"},    {"Controller_UpDown", "[Up/Down]"},
         {"Controller_UpDownLeftRight", "[Arrows]"}};
+  }
+  if (mode == "playstation" || (mode == "auto" && LastDevice() == "playstation")) {
+    o.playstation = true;
+    o.prompt_labels = {
+        {"Controller_A", "[Cross]"},        {"Controller_B", "[Circle]"},     {"Controller_X", "[Square]"},
+        {"Controller_Y", "[Triangle]"},     {"Controller_leftBumper", "[L1]"}, {"Controller_rightBumper", "[R1]"},
+        {"Controller_leftTrigger", "[L2]"}, {"Controller_rightTrigger", "[R2]"},
+        {"Controller_leftStickClick", "[L3]"}, {"Controller_rightStickClick", "[R3]"},
+        {"Controller_Start", "[Options]"},  {"Controller_Back", "[Share]"}};
   }
   struct Def {
     const char* toml;
@@ -863,6 +879,31 @@ CoalescedOptions OptionsFromConfig(const std::filesystem::path& config, bool low
   const std::string fov = get("gowj_fov");
   if (!fov.empty()) o.fov = std::atoi(fov.c_str());
   return o;
+}
+
+std::string PromptKeys(const CoalescedOptions& options) {
+  static const char* const kCommands[] = {"GBA_MoveAction", "GBA_Melee", "GBA_Pickup", "GBA_SwitchWeapon", "GBA_Grenades", "GBA_Reload", "GBA_Target",
+                                          "GBA_Shoot", "GBA_Zoom", "GBA_POI", "GBA_Taccom", "GBA_Weap2", "GBA_Weap1"};
+  static const std::pair<const char*, const char*> kShort[] = {
+      {"MiddleMouseButton", "MMB"}, {"MouseScrollUp", "WHEEL"}, {"MouseScrollDown", "WHEEL"}, {"ThumbMouseButton", "M4"}, {"ThumbMouseButton2", "M5"},
+      {"BackSpace", "BKSP"}, {"PageUp", "PGUP"}, {"PageDown", "PGDN"}, {"Insert", "INS"}, {"Delete", "DEL"}, {"Up", "^"}, {"Down", "v"},
+      {"Left", "<"}, {"Right", ">"}, {"Semicolon", ";"}, {"Quote", "'"}, {"LeftBracket", "["}, {"RightBracket", "]"}};
+  std::string out;
+  for (const char* command : kCommands) {
+    std::string name;
+    for (const BindingChoice& bc : options.bindings)
+      if (bc.command == command && !bc.keys.empty()) name = bc.keys.front();
+    bool done = false;
+    for (const auto& s : kShort)
+      if (name == s.first) name = s.second, done = true;
+    if (!done) {
+      if (name.rfind("NumPad", 0) == 0) name = "N" + FriendlyKeyName(name.substr(6));
+      name = FriendlyKeyName(name);
+      for (char& c : name) c = char(c >= 'a' && c <= 'z' ? c - 32 : c);
+    }
+    out += (command == kCommands[0] ? "" : "|") + name;
+  }
+  return out;
 }
 
 std::string ForwardedKeys(const CoalescedOptions& options) {

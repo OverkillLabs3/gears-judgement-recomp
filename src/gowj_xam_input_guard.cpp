@@ -55,6 +55,8 @@
 extern "C" void GowjLatencyStick(int x);
 #endif
 
+extern "C" void GowjNotePadState(uint16_t buttons, int lx, int ly, int rx, int ry);
+
 namespace {
 
 constexpr size_t kMaxTargets = 3;
@@ -144,7 +146,6 @@ template <size_t I>
 void GuardWrap(PPCContext& ctx, uint8_t* base) {
   const uint32_t tid = GetCurrentThreadId();
   NoteThread(tid);
-  if constexpr (I == 0) rex::glue::LatencyBeforeInput(ctx.r3.u32);
   const uint32_t user = ctx.r3.u32, state = ctx.r5.u32;
 
   // Pre-lock: counts threads that entered while another was still inside the
@@ -212,6 +213,10 @@ void GuardWrap(PPCContext& ctx, uint8_t* base) {
   if (I == 0 && user == 0 && state && ctx.r3.u32 == 0) {
     const auto stick = [&](int at) { return int16_t(base[state + at] << 8 | base[state + at + 1]) / 32768.0; };
     rex::glue::AimStick(rex::glue::LatencyFrame(), stick(12), stick(14));
+  }
+  if (I == 0 && user == 0 && state && ctx.r3.u32 == 0) {
+    const auto half = [&](int at) { return uint16_t(base[state + at] << 8 | base[state + at + 1]); };
+    GowjNotePadState(half(4), int16_t(half(8)), int16_t(half(10)), int16_t(half(12)), int16_t(half(14)));
   }
 #ifdef GOWJ_DEV_TOOLS
   if (I == 0 && user == 0 && state) GowjLatencyStick(int16_t(base[state + 12] << 8 | base[state + 13]));

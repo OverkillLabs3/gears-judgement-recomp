@@ -256,8 +256,10 @@ bool MotionNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const M
   now.draws.push_back(k);
   if (!k.count || std::memcmp(s.viewport, draw.viewport, sizeof s.viewport) != 0) return false;
 
-  // The same draw of the last frame. Meshes that are placed several times share a key: the one whose
-  // constants are nearest is taken, and one that only moved with the camera stands still.
+  // The same draw of the last frame. Meshes that are placed several times (every soldier has the same rifle) share a
+  // key: the one that stands nearest is taken, and one that only moved with the camera stands still. c7..c13 place the
+  // mesh. What follows is only to be trusted for shaders that name each constant: a skinned one counts all 256 as its
+  // own, but a rifle fills a few of them and the rest is left over from other draws.
   const auto range = std::equal_range(s.last.draws.begin(), s.last.draws.end(), k,
                                       [](const Known& a, const Known& b) { return a.key < b.key; });
   const float* mine = now.data.data() + k.offset;
@@ -267,7 +269,7 @@ bool MotionNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const M
   for (auto it = range.first; it != range.second; ++it) {
     if (it->count != k.count) continue;
     const float* theirs = s.last.data.data() + it->offset;
-    double distance = 0;
+    double distance = 0, placed = 0;
     uint32_t at = 0;
     bool still = true;
     for (uint32_t w = 0; w < 4; ++w)
@@ -284,9 +286,12 @@ bool MotionNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const M
         const float size = std::max({std::fabs(mine[at]), std::fabs(mine[at + 1]), std::fabs(mine[at + 2])});
         if (moved < 0.02 && size > 20.0f) continue;
         still = false;
-        distance += std::min(same, moved);
+        if (row <= 13) placed += std::min(same, moved);
+        distance += std::min(same, moved) * (row > 13 && k.count == 256 * 4 ? 1e-6 : 1.0);
       }
     if (still) return false;
+    // Further than anything moves in one frame: it is another one, and this one has just come into view.
+    if (placed > 60.0) continue;
     if (distance < nearest) {
       nearest = distance;
       best = theirs;

@@ -1,0 +1,2 @@
+// made by tools/build_shader_list.py
+SHADERLIST RCDATA "shader_list.bin"

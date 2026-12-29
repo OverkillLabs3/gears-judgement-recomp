@@ -45,6 +45,8 @@ REXCVAR_DEFINE_BOOL(gowj_show_fps, false, "gfx",
 using Microsoft::WRL::ComPtr;
 using rex::ui::VirtualKey;
 
+extern "C" uint32_t GowjPicturesShown();  // gowj_fsr.cpp
+
 namespace {
 
 constexpr UINT kFrames = 3;
@@ -287,14 +289,20 @@ void ToggleLimit() {
   Notice("Frame limit: " + LimitText(next));
 }
 
-// NVIDIA's model is the player's own file.
-bool HaveNeuralModel() {
-  static const bool have = [] {
-    std::error_code ec;
-    const char* home = std::getenv("GOWJ_HOME");
-    return std::filesystem::exists("nvngx_dlssnr.dll", ec) || (home && std::filesystem::exists(std::filesystem::path(home) / "nvngx_dlssnr.dll", ec));
-  }();
-  return have;
+// NVIDIA's own files, which the player has to bring.
+bool HaveFile(const char* name) {
+  std::error_code ec;
+  const char* home = std::getenv("GOWJ_HOME");
+  return std::filesystem::exists(name, ec) || (home && std::filesystem::exists(std::filesystem::path(home) / name, ec));
+}
+bool HaveNeuralModel() { static const bool have = HaveFile("nvngx_dlssnr.dll"); return have; }
+
+// Stays in view, says why, and cannot be changed.
+void Locked(const char* label, const char* file) {
+  ImGui::BeginDisabled();
+  Row(label, "LOCKED", false, false, false, false);
+  ImGui::TextDisabled("  needs %s", file);
+  ImGui::EndDisabled();
 }
 
 void DrawMenu(float top) {
@@ -302,7 +310,6 @@ void DrawMenu(float top) {
   static const Option kSoftness[] = {{"SHARPEST", 0}, {"SHARP", 0.25}, {"NORMAL", 0.5}, {"SOFT", 1}, {"SOFTEST", 2}};
   static const Name kUpscalers[] = {{"OFF", "off"}, {"AUTO", "auto"}, {"DLSS", "dlss"}, {"FSR", "fsr"}, {"FSR 3.1", "fsr3"}, {"XeSS", "xess"}};
   static const Name kLatency[] = {{"OFF", "off"}, {"ON", "on"}, {"BOOST", "boost"}};
-  static const Name kWarp[] = {{"OFF", "off"}, {"ON", "on"}};
   const float em = ImGui::GetFontSize(), margin = em / 2, width = em * 21.75f;
   const ImVec2 display = ImGui::GetIO().DisplaySize;
   bool open = true;
@@ -319,6 +326,11 @@ void DrawMenu(float top) {
       Set("vsync", unlocked ? "false" : "true");
     }
     ChoiceOf("Upscaler", "gowj_upscaler", kUpscalers, 6, 0);
+    if (const std::string status = Get("gowj_upscale_status"); !status.empty()) {
+      ImGui::PushTextWrapPos(0);
+      ImGui::TextDisabled("%s", status.c_str());
+      ImGui::PopTextWrapPos();
+    }
     // Only what the upscaler does not already do.
     if (Get("gowj_upscaler") == "off") {
       Toggle("Anti-aliasing (SMAA)", "gowj_smaa");
@@ -331,10 +343,34 @@ void DrawMenu(float top) {
     }
     Toggle("Film grain", "gowj_film_grain");
     Toggle("HDR", "gowj_hdr");
-    if (Get("gowj_neural") == "true" || HaveNeuralModel()) Toggle("Neural rendering", "gowj_neural");
+    if (HaveNeuralModel()) Toggle("Neural rendering", "gowj_neural");
+    else Locked("Neural rendering", "nvngx_dlssnr.dll");
+    if (HaveNeuralModel() && Get("gowj_neural") == "true") {
+      static const Option kStyle[] = {{"STYLE 1", 0}, {"STYLE 2", 1}, {"STYLE 3", 2}};
+      static const Option kModel[] = {{"AUTOMATIC", 0}, {"ORIGINAL", 1}, {"OPTIMIZED", 2}};
+      static const Option kStrength[] = {{"25%", 0.25}, {"50%", 0.5}, {"75%", 0.75}, {"100%", 1}, {"125%", 1.25}, {"150%", 1.5}, {"200%", 2}};
+      static const Option kInput[] = {{"540 LINES", 540}, {"720 LINES", 720}, {"1080 LINES", 1080}, {"1440 LINES", 1440}, {"2160 LINES", 2160}};
+      const auto pick = [](const char* label, const char* name, const Option* options, int count, int plain) {
+        const int i = Choice(label, options, count, std::atof(Get(name).c_str()), plain);
+        if (i < 0) return;
+        char value[16];
+        std::snprintf(value, sizeof(value), "%g", options[i].value);
+        Set(name, value);
+      };
+      pick("Neural style", "gowj_neural_style", kStyle, 3, 0);
+      pick("Neural model", "gowj_neural_preset", kModel, 3, 0);
+      pick("Neural strength", "gowj_neural_strength", kStrength, 7, 3);
+      pick("Neural input size", "gowj_neural_height", kInput, 5, 2);
+    }
+    // Switched on and off in the launcher: the window has to be made for it.
+    const std::string made_up = Get("gowj_frame_generation_status");
+    if (made_up.rfind("DLSS frame generation ", 0) == 0 && made_up.find("failed") == std::string::npos) {
+      static const Option kPictures[] = {{"DLSS 2X", 2}, {"DLSS 3X", 3}, {"DLSS 4X", 4}};
+      if (const int i = Choice("Frame generation", kPictures, 3, std::atof(Get("gowj_frame_generation_dlss").c_str()), 0); i >= 0)
+        Set("gowj_frame_generation_dlss", std::to_string(int(kPictures[i].value)));
+    }
     Heading("RESPONSE");
     ChoiceOf("Low latency", "gowj_low_latency", kLatency, 3, 1);
-    ChoiceOf("Frame warp", "gowj_frame_warp", kWarp, 2, 0);
     Heading("MOUSE");
     char percent[16];
     const double sensitivity = Sensitivity();
@@ -354,6 +390,19 @@ void DrawMenu(float top) {
   if (!open) g_menu = false;
 }
 
+// Pictures a second on the screen with frame generation, 0 without it.
+double ShownRate(double now) {
+  static uint32_t last = 0;
+  static double at = 0, rate = 0;
+  if (now - at >= 500) {
+    const uint32_t shown = GowjPicturesShown();
+    rate = shown && last && now - at < 2000 ? (shown - last) * 1000.0 / (now - at) : 0;
+    last = shown;
+    at = now;
+  }
+  return rate;
+}
+
 // Top right, half transparent: the frame rate, and with the second press of F12 the lows and a graph.
 float DrawPerformance() {
   static FrameStats::Summary shown;
@@ -364,16 +413,18 @@ float DrawPerformance() {
     shown = g_stats.Get(now);
   }
   const bool expanded = g_performance == Performance::kExpanded;
+  const double on_screen = ShownRate(now);  // the game's own frames are the smaller number then
   const float em = ImGui::GetFontSize(), margin = em / 2;
   ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - margin, margin), ImGuiCond_Always, ImVec2(1, 0));
-  ImGui::SetNextWindowSize(ImVec2(em * (expanded ? 25.0f : 15.0f), 0));
+  ImGui::SetNextWindowSize(ImVec2(em * (expanded ? 25.0f : on_screen > 0 ? 20.0f : 15.0f), 0));
   ImGui::SetNextWindowBgAlpha(0.6f);
   ImGui::Begin("##performance", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
                                              ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
   // Fixed columns, so that a longer number does not move its neighbours.
-  ImGui::Text("%.0f FPS", shown.fps);
+  ImGui::Text("%.0f FPS", on_screen > 0 ? on_screen : shown.fps);
   ImGui::SameLine(em * 4.6f);
-  ImGui::Text("%.1f ms", shown.frame_ms);
+  if (on_screen > 0) ImGui::Text(expanded ? "game %.0f" : "%.0f from the game", shown.fps);
+  else ImGui::Text("%.1f ms", shown.frame_ms);
   if (expanded) {
     ImGui::SameLine(em * 8.6f);
     if (shown.lows_ready) ImGui::Text("1%% low %.0f", shown.low1);
@@ -390,7 +441,7 @@ float DrawPerformance() {
     ImGui::PlotLines("##times", times.data(), int(times.size()), 0, nullptr, 0, 50, ImVec2(-1, em * 2.6f));
     ImGui::TextDisabled("Frame times, 0 to 50 ms    Screen %ux%u", g_back_w, g_back_h);
     ImGui::TextDisabled("Frame limit: %s", LimitText(Get("gowj_pace_hz")).c_str());
-    for (const std::string& line : {rex::glue::QualityOverlayLine(), Get("gowj_upscale_status")}) {
+    for (const std::string& line : {rex::glue::QualityOverlayLine(), Get("gowj_upscale_status"), Get("gowj_frame_generation_status")}) {
       if (!line.empty()) ImGui::TextDisabled("%s", line.c_str());
     }
   }

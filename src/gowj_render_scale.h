@@ -57,4 +57,8 @@ uint32_t GowjGuestRenderHeight(uint32_t guest_value);
 uint32_t GowjGuestOriginalWidth(uint32_t guest_value);
 uint32_t GowjGuestOriginalHeight(uint32_t guest_value);
 
+// The size the game draws at, before the resolution scale: 1280x720, or something in the
+// shape of the player's screen (gowj_screen_shape).
+void GowjPictureShape(uint32_t* width, uint32_t* height);
+
 }

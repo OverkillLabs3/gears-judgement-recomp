@@ -28,8 +28,8 @@
  "Quick": [
   "quality",
   "limit",
-  "resolution",
-  "renderer"
+  "upscaler",
+  "resolution"
  ],
  "Pages": [
   {
@@ -134,70 +134,12 @@
      "PosixNote": ""
     },
     {
-     "Title": "Resolution and window",
-     "Settings": [
-      {
-       "Id": "resolution",
-       "Label": "Render resolution",
-       "Hint": "The size the game draws at before it is brought to your screen. 4K needs a fast card and the Fast renderer.",
-       "Details": "",
-       "Kind": "choice",
-       "Default": 0,
-       "Options": [
-        {
-         "Text": "720p (original)",
-         "Set": {
-          "draw_resolution_scale_x": "1",
-          "draw_resolution_scale_y": "1"
-         }
-        },
-        {
-         "Text": "1440p",
-         "Set": {
-          "draw_resolution_scale_x": "2",
-          "draw_resolution_scale_y": "2"
-         }
-        },
-        {
-         "Text": "4K",
-         "Set": {
-          "draw_resolution_scale_x": "3",
-          "draw_resolution_scale_y": "3"
-         }
-        }
-       ]
-      },
-      {
-       "Id": "fullscreen",
-       "Label": "Fullscreen",
-       "Hint": "Borderless fullscreen. Turn it off to play in a window.",
-       "Kind": "toggle",
-       "Default": 1,
-       "Options": [
-        {
-         "Text": "Off",
-         "Set": {
-          "fullscreen": "false"
-         }
-        },
-        {
-         "Text": "On",
-         "Set": {
-          "fullscreen": "true"
-         }
-        }
-       ]
-      }
-     ]
-    },
-    {
-     "Title": "Upscaling and HDR",
-     "Note": "The upscaler starts from the render resolution above and rebuilds the picture at the size of your screen.",
+     "Title": "Resolution and upscaling",
      "Settings": [
       {
        "Id": "upscaler",
        "Label": "Upscaler",
-       "Hint": "Auto uses DLSS on GeForce RTX, XeSS on Intel and FSR on everything else, when the render resolution is below that of your screen.",
+       "Hint": "Draws fewer pixels and rebuilds the picture at the size of your screen. Auto uses DLSS on GeForce RTX, XeSS on Intel and FSR on everything else.",
        "Details": "",
        "Kind": "choice",
        "Default": 0,
@@ -242,22 +184,134 @@
        "WindowsOnly": true
       },
       {
-       "Id": "framegen",
-       "Label": "Frame generation",
-       "Hint": "FSR frame generation, on every card: one more picture between every two. Best from 60 FPS up. It looks smoother but does not respond faster.",
-       "Kind": "toggle",
+       "Id": "resolution",
+       "Label": "Render resolution",
+       "Hint": "The size the game draws at. 4K needs a fast card and the Fast renderer.",
+       "Details": "",
+       "Kind": "choice",
        "Default": 0,
+       "Options": [
+        {
+         "Text": "720p (original)",
+         "Set": {
+          "draw_resolution_scale_x": "1",
+          "draw_resolution_scale_y": "1"
+         },
+         "Height": 720
+        },
+        {
+         "Text": "1440p",
+         "Set": {
+          "draw_resolution_scale_x": "2",
+          "draw_resolution_scale_y": "2"
+         },
+         "Height": 1440
+        },
+        {
+         "Text": "4K",
+         "Set": {
+          "draw_resolution_scale_x": "3",
+          "draw_resolution_scale_y": "3"
+         },
+         "Height": 2160
+        }
+       ],
+       "Upscaled": {
+        "When": "upscaler=0,2,3,4,5",
+        "Label": "Upscaling quality",
+        "Hint": "How much of the picture the game draws itself before the upscaler takes over. Native draws all of it and only smooths the edges."
+       }
+      },
+      {
+       "Id": "shape",
+       "Label": "Picture shape",
+       "Hint": "Your screen fills ultrawide screens such as 21:9 and 32:9, and 16:10 ones, with more of the world. Films stay 16:9.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Your screen",
+         "Set": {
+          "gowj_screen_shape": "\"auto\""
+         }
+        },
+        {
+         "Text": "16:9 (original)",
+         "Set": {
+          "gowj_screen_shape": "\"16:9\""
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "fullscreen",
+       "Label": "Fullscreen",
+       "Hint": "Borderless fullscreen. Turn it off to play in a window.",
+       "Kind": "toggle",
+       "Default": 1,
        "Options": [
         {
          "Text": "Off",
          "Set": {
-          "gowj_frame_generation": "false"
+          "fullscreen": "false"
          }
         },
         {
          "Text": "On",
          "Set": {
-          "gowj_frame_generation": "true"
+          "fullscreen": "true"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "Title": "Frame generation and HDR",
+     "Settings": [
+      {
+       "Id": "framegen",
+       "Label": "Frame generation",
+       "Hint": "Makes up pictures between those of the game. It looks smoother but does not respond faster by itself: best from 60 FPS up. FSR runs on every card, DLSS 2x needs a GeForce RTX 40, 3x and 4x an RTX 50. A card that cannot do the DLSS one uses fewer pictures or FSR.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_frame_generation": "false",
+          "gowj_frame_generation_dlss": null
+         }
+        },
+        {
+         "Text": "FSR (2x)",
+         "Set": {
+          "gowj_frame_generation": "true",
+          "gowj_frame_generation_dlss": null
+         }
+        },
+        {
+         "Text": "DLSS (2x)",
+         "Set": {
+          "gowj_frame_generation": "true",
+          "gowj_frame_generation_dlss": "2"
+         }
+        },
+        {
+         "Text": "DLSS (3x)",
+         "Set": {
+          "gowj_frame_generation": "true",
+          "gowj_frame_generation_dlss": "3"
+         }
+        },
+        {
+         "Text": "DLSS (4x)",
+         "Set": {
+          "gowj_frame_generation": "true",
+          "gowj_frame_generation_dlss": "4"
          }
         }
        ],
@@ -298,12 +352,13 @@
        "Unit": " nits",
        "Scale": 1,
        "Format": "0.####",
+       "Show": "hdr=1",
        "WindowsOnly": true
       },
       {
        "Id": "neural",
        "Label": "Neural rendering (experimental)",
-       "Hint": "DLSS 5 on GeForce RTX. Needs your own nvngx_dlssnr.dll next to the game, and costs a lot of speed.",
+       "Hint": "DLSS 5 on GeForce RTX. Touches up the finished picture and costs a lot of speed.",
        "Kind": "toggle",
        "Default": 0,
        "Options": [
@@ -320,6 +375,122 @@
          }
         }
        ],
+       "Needs": "nvngx_dlssnr.dll",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "nrstyle",
+       "Label": "Neural style",
+       "Hint": "The look of neural rendering. The three styles are NVIDIA's own presets.",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Style 1",
+         "Set": {
+          "gowj_neural_style": "0"
+         }
+        },
+        {
+         "Text": "Style 2",
+         "Set": {
+          "gowj_neural_style": "1"
+         }
+        },
+        {
+         "Text": "Style 3",
+         "Set": {
+          "gowj_neural_style": "2"
+         }
+        }
+       ],
+       "Show": "neural=1",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "nrmodel",
+       "Label": "Neural model",
+       "Hint": "Original is the full model. Optimized is smaller and faster and needs a newer nvngx_dlssnr.dll (310.9.16).",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Automatic",
+         "Set": {
+          "gowj_neural_preset": "0"
+         }
+        },
+        {
+         "Text": "Original",
+         "Set": {
+          "gowj_neural_preset": "1"
+         }
+        },
+        {
+         "Text": "Optimized",
+         "Set": {
+          "gowj_neural_preset": "2"
+         }
+        }
+       ],
+       "Show": "neural=1",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "nrstrength",
+       "Label": "Neural strength",
+       "Hint": "How strongly it changes the picture. 100% is NVIDIA's setting, 0% leaves the picture as it is.",
+       "Kind": "slider",
+       "Key": "gowj_neural_strength",
+       "Minimum": 0,
+       "Maximum": 200,
+       "Step": 5,
+       "Default": 100,
+       "Unit": "%",
+       "Scale": 0.01,
+       "Format": "0.####",
+       "Show": "neural=1",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "nrinput",
+       "Label": "Neural input size",
+       "Hint": "How many lines the model works on. Fewer are faster and softer.",
+       "Kind": "choice",
+       "Default": 2,
+       "Options": [
+        {
+         "Text": "540",
+         "Set": {
+          "gowj_neural_height": "540"
+         }
+        },
+        {
+         "Text": "720",
+         "Set": {
+          "gowj_neural_height": "720"
+         }
+        },
+        {
+         "Text": "1080",
+         "Set": {
+          "gowj_neural_height": "1080"
+         }
+        },
+        {
+         "Text": "1440",
+         "Set": {
+          "gowj_neural_height": "1440"
+         }
+        },
+        {
+         "Text": "2160",
+         "Set": {
+          "gowj_neural_height": "2160"
+         }
+        }
+       ],
+       "Show": "neural=1",
        "WindowsOnly": true
       }
      ]
@@ -355,35 +526,11 @@
         }
        ],
        "WindowsOnly": true
-      },
-      {
-       "Id": "warp",
-       "Label": "Frame warp",
-       "Hint": "Turns each finished picture to where you aim right before it is shown. With your own nvngx_latewarp.dll next to the game it is Reflex 2.",
-       "Details": "",
-       "Kind": "choice",
-       "Default": 0,
-       "Options": [
-        {
-         "Text": "Off",
-         "Set": {
-          "gowj_frame_warp": "\"off\""
-         }
-        },
-        {
-         "Text": "On",
-         "Set": {
-          "gowj_frame_warp": "\"on\""
-         }
-        }
-       ],
-       "WindowsOnly": true
       }
      ]
     },
     {
      "Title": "Anti-aliasing and sharpness",
-     "Note": "Anti-aliasing and FSR 1 are for when the upscaler is off.",
      "Settings": [
       {
        "Id": "smaa",
@@ -412,6 +559,7 @@
          }
         }
        ],
+       "Show": "upscaler=1",
        "WindowsOnly": true
       },
       {
@@ -434,6 +582,7 @@
          }
         }
        ],
+       "Show": "upscaler=1",
        "WindowsOnly": true
       },
       {
@@ -533,13 +682,13 @@
       {
        "Id": "renderer",
        "Label": "Renderer",
-       "Hint": "Fast is the best choice on every graphics card. Try Standard if lighting or effects look wrong; it needs about twice the time.",
+       "Hint": "Fast is new and about twice as fast on every graphics card. Use Standard if lighting or effects look wrong.",
        "Details": "",
        "Kind": "choice",
        "Default": 0,
        "Options": [
         {
-         "Text": "Fast",
+         "Text": "Fast (experimental)",
          "Set": {
           "gowj_renderer": "\"auto\""
          }
@@ -573,6 +722,7 @@
          }
         }
        ],
+       "Show": "quality=0,1",
        "WindowsOnly": true
       }
      ]
@@ -847,7 +997,7 @@
       {
        "Id": "prompts",
        "Label": "Button prompts",
-       "Hint": "Auto shows keys unless a controller is connected when the game starts.",
+       "Hint": "Auto follows the device you use: keys, Xbox or PlayStation buttons. The menus change at the next start.",
        "Details": "",
        "Kind": "choice",
        "Default": 0,
@@ -868,6 +1018,12 @@
          "Text": "Controller",
          "Set": {
           "gowj_prompts": "\"controller\""
+         }
+        },
+        {
+         "Text": "PlayStation",
+         "Set": {
+          "gowj_prompts": "\"playstation\""
          }
         }
        ]

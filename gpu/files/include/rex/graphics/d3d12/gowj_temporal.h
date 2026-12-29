@@ -61,6 +61,7 @@ struct FrameState {
   bool grain_seen = false;
   float ended_grain = 0.0f;
   uint32_t scene_w = 0, scene_h = 0;  // guest size of the scene depth, persists across frames
+  uint32_t shown_w = 0, shown_h = 0;  // the size of the picture the game showed last, before any scaling
 };
 
 FrameState& State();
@@ -70,7 +71,7 @@ FrameState& State();
 void BeginFrame(D3D12CommandProcessor& cp, uint32_t front_ptr);
 void NoteResolve(bool is_depth, uint32_t dst, uint32_t width, uint32_t height, uint32_t fmt, uint32_t endian);
 // Called for each draw with a pixel shader. vs_consts: pointer to 4*256 floats of VS constants.
-void NoteSceneDraw(const float* vs_consts, uint32_t color_fmt, uint32_t index_count);
+void NoteSceneDraw(const RegisterFile& regs, const float* vs_consts, uint32_t color_fmt, uint32_t index_count);
 // Text for the FPS overlay (cvar gowj_upscale_status); only touches the cvar when the text changes.
 void SetUpscaleStatus(const char* text);
 // Create "gowj_shot.now": the next presented frame's final guest output is written to
@@ -85,7 +86,7 @@ bool Enabled();
 // True for draws that get the sub-pixel jitter: world geometry (c0..c3 hold the camera's ViewProjection)
 // drawn into the full-size scene surface. vs_float_bitmap0: first 64 bits of the vertex shader's float
 // constant bitmap; vs_consts: the vertex shader constants.
-bool ShouldJitter(uint64_t vs_float_bitmap0, uint32_t surface_pitch, const float* vs_consts);
+bool ShouldJitter(const RegisterFile& regs, uint64_t vs_float_bitmap0, const float* vs_consts);
 // True for the first draw of a frame that applies film grain (the game's final full-screen pass) while an
 // upscaler runs. Remembers the strength (c3.w) for the upscaled picture.
 bool IsGrainPass(const RegisterFile& regs, uint64_t ps_float_bitmap0, uint32_t used_texture_mask);

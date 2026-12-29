@@ -32,12 +32,18 @@ set(GOWJ_SOURCES
     src/gowj_render_scale.cpp
     src/gowj_latency.cpp
     src/gowj_aim.cpp
+    src/gowj_button_art.cpp
+    src/gowj_prompts.cpp
 )
 if(WIN32)
     list(APPEND GOWJ_SOURCES
         src/gowj_utf8_guard.cpp
         src/gowj_fsr.cpp
         src/gowj_pso_library.cpp
+        src/gowj_preload.cpp
+        src/gowj_packages.cpp
+        src/gowj_lzx.cpp
+        src/shader_list.rc
         src/gowj_overlay.cpp
         src/gowj_system_tuning.cpp
         src/gowj_perf_watch.cpp
@@ -60,6 +66,7 @@ add_executable(gowj WIN32 ${GOWJ_SOURCES})
 if(WIN32)
     enable_language(RC)
     target_sources(gowj PRIVATE launcher/icon.rc)
+    set_source_files_properties(src/shader_list.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/shader_list.bin)
     # ImGui for the overlay and menu. A copy of its own, apart from the one inside the runtime.
     set(_imgui ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
     set(IMGUI_SOURCES ${_imgui}/imgui.cpp ${_imgui}/imgui_draw.cpp ${_imgui}/imgui_tables.cpp
@@ -193,6 +200,8 @@ if(EXISTS "${GOWJ_GPU_DIR}/rexgpu-xenos.dll" AND EXISTS "${GOWJ_GPU_DIR}/rexrunt
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${GOWJ_GPU_DIR}/rexruntime.dll" $<TARGET_FILE_DIR:gowj>
         COMMENT "Using the GPU plugin with DLSS / FSR support from ${GOWJ_GPU_DIR}"
         VERBATIM)
+    # The copy above only runs when the game is linked: a newer plugin alone has to cause that.
+    set_property(TARGET gowj APPEND PROPERTY LINK_DEPENDS "${GOWJ_GPU_DIR}/rexgpu-xenos.dll" "${GOWJ_GPU_DIR}/rexruntime.dll")
     message(STATUS "GPU plugin with upscaler support: ${GOWJ_GPU_DIR}")
 else()
     message(STATUS "GPU plugin with upscaler support: not built (run scripts/build-gpu.ps1); the stock SDK plugin is used")

@@ -29,7 +29,7 @@ REXCVAR_DEFINE_BOOL(gowj_neural, false, "gfx",
 REXCVAR_DEFINE_INT32(gowj_neural_height, 1080, "gfx", "Neural rendering: lines the model works on (360 to 2160)");
 REXCVAR_DEFINE_DOUBLE(gowj_neural_strength, 1.0, "gfx", "Neural rendering: strength, 0 to 2");
 REXCVAR_DEFINE_BOOL(gowj_neural_compare, false, "gfx", "Neural rendering: only on the right half, to compare");
-REXCVAR_DEFINE_INT32(gowj_neural_style, 0, "gfx", "Neural rendering: style 0, 1 or 2");
+REXCVAR_DEFINE_INT32(gowj_neural_style, 0, "gfx", "Neural rendering: NVIDIA's own looks, style 0, 1 or 2");
 REXCVAR_DEFINE_INT32(gowj_neural_preset, 0, "gfx", "Neural rendering: 0 automatic, 1 the standard model, 2 the optimised one");
 
 namespace rex::graphics::d3d12::gowj {
@@ -82,6 +82,7 @@ struct {
   ComPtr<ID3D12Resource> color, motion, depth, output;
   std::vector<std::pair<uint32_t, ComPtr<ID3D12Resource>>> old;  // kept some frames for lists on their way
   uint32_t width = 0, height = 0;
+  int preset = 0, style = 0;  // what the feature was made with
   NVSDK_NGX_Parameter* parameters = nullptr;
   NVSDK_NGX_Handle* feature = nullptr;
   uint32_t frame = 0, made_at = 0;
@@ -184,6 +185,8 @@ bool Make(ID3D12Device* device, ID3D12GraphicsCommandList* list, uint32_t w, uin
   if (!n.color || !n.motion || !n.depth || !n.output) return false;
   n.width = w;
   n.height = h;
+  n.preset = REXCVAR_GET(gowj_neural_preset);
+  n.style = REXCVAR_GET(gowj_neural_style);
   Tuning();
   SetUint("CreationNodeMask", 1);
   SetUint("VisibilityNodeMask", 1);
@@ -193,7 +196,7 @@ bool Make(ID3D12Device* device, ID3D12GraphicsCommandList* list, uint32_t w, uin
     n.feature = nullptr;
     return false;
   }
-  REXGPU_WARN("Neural rendering: ready, the model works on {}x{}", w, h);
+  REXGPU_WARN("Neural rendering: ready, the model works on {}x{}, model {}, style {}", w, h, n.preset, n.style + 1);
   n.made_at = n.frame;
   n.fresh = true;
   return true;
@@ -202,12 +205,15 @@ bool Make(ID3D12Device* device, ID3D12GraphicsCommandList* list, uint32_t w, uin
 }  // namespace
 
 void NeuralRecord(ID3D12Device* device, ID3D12GraphicsCommandList* list, const NeuralFrame& f) {
-  if (!NeuralEnabled() || !Init(device)) return;
+  if (!NeuralEnabled()) return;
+  std::lock_guard ngx(NgxMutex());
+  if (!Init(device)) return;
   ++n.frame;
   std::erase_if(n.old, [](const auto& o) { return n.frame - o.first > 16; });
   const uint32_t h = std::min(f.height, uint32_t(std::clamp(REXCVAR_GET(gowj_neural_height), 360, 2160)));
   const uint32_t w = (uint32_t(uint64_t(h) * f.width / f.height) + 1) & ~1u;
-  if ((!n.feature || n.width != w || n.height != h) && !Make(device, list, w, h)) {
+  if ((!n.feature || n.width != w || n.height != h || n.preset != REXCVAR_GET(gowj_neural_preset) || n.style != REXCVAR_GET(gowj_neural_style)) &&
+      !Make(device, list, w, h)) {
     n.ok = false;
     return;
   }

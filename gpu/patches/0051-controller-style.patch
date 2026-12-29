@@ -1,0 +1,46 @@
+Remember whether the controller used last is a PlayStation one, for the button prompts.
+
+diff --git a/src/input/sdl/sdl_input_driver.cpp b/src/input/sdl/sdl_input_driver.cpp
+--- a/src/input/sdl/sdl_input_driver.cpp
++++ b/src/input/sdl/sdl_input_driver.cpp
+@@ -22,6 +22,7 @@
+ 
+ REXCVAR_DEFINE_STRING(hid_mappings_file, "gamecontrollerdb.txt", "Input",
+                       "Path to SDL gamecontroller mappings file");
++REXCVAR_DEFINE_STRING(pad_style, "", "Input", "Set by the runtime: the kind of controller used last, xbox or playstation");
+ 
+ namespace rex::input::sdl {
+ 
+@@ -29,6 +30,16 @@
+ 
+ // SDL clamps to SDL_MAX_RUMBLE_DURATION_MS, which is not a public constant.
+ constexpr uint32_t kRumbleDurationMs = 0xFFFF;
++
++// Which buttons are painted on the controller that was just used.
++void NotePadStyle(SDL_Gamepad* controller) {
++  static SDL_Gamepad* last = nullptr;
++  if (controller == last) return;
++  last = controller;
++  const SDL_GamepadType type = SDL_GetGamepadType(controller);
++  const bool playstation = type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
++  rex::cvar::SetFlagByName("pad_style", playstation ? "playstation" : "xbox");
++}
+ 
+ }  // namespace
+ 
+@@ -522,6 +533,7 @@
+       break;
+   }
+   controllers_.at(*idx).state_changed = true;
++  if (std::abs(int(event.gaxis.value)) > 12000) NotePadStyle(controllers_.at(*idx).sdl);
+ }
+ 
+ void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& event) {
+@@ -586,6 +598,7 @@
+   }
+   controller.state.gamepad.buttons = xbuttons;
+   controller.state_changed = true;
++  NotePadStyle(controller.sdl);
+ }
+ 
+ std::optional<size_t> SDLInputDriver::GetControllerIndexFromInstanceID(SDL_JoystickID instance_id) {

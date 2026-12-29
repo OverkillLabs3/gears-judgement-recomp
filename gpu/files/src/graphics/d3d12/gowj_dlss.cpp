@@ -16,6 +16,11 @@
 
 namespace rex::graphics::d3d12::gowj {
 
+std::recursive_mutex& NgxMutex() {
+  static std::recursive_mutex m;
+  return m;
+}
+
 #ifdef GOWJ_HAS_DLSS
 namespace {
 ID3D12Device* g_device = nullptr;
@@ -33,6 +38,7 @@ static void NgxLog(const char* msg, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) 
 }
 
 bool DlssInit(ID3D12Device* device) {
+  std::lock_guard ngx(NgxMutex());
   if (g_init_tried) return g_ok;
   g_init_tried = true;
   g_device = device;
@@ -122,6 +128,7 @@ bool DlssInit(ID3D12Device* device) {
 
 bool DlssEvaluate(ID3D12GraphicsCommandList* list, const DlssEval& e) {
   if (!g_ok) return false;
+  std::lock_guard ngx(NgxMutex());
   if (!g_feature || g_in_w != e.render_w || g_in_h != e.render_h || g_out_w != e.out_w ||
       g_out_h != e.out_h || g_quality != e.quality) {
     if (g_feature) {

@@ -268,7 +268,9 @@ void NoteResolve(bool is_depth, uint32_t dst, uint32_t width, uint32_t height, u
   }
   if (is_depth) {
     g_state.depth_resolve_dst = dst;
-    if (width >= 1024 && height >= 576) {
+    // The scene has the size of the picture that is shown. A large shadow map must not pass for it: what the game draws
+    // after it in the same frame would lose the jitter, and lights and surfaces would no longer meet.
+    if (g_state.shown_w ? width == g_state.shown_w && height == g_state.shown_h : width >= 1024 && height >= 576) {
       g_state.scene_w = width;
       g_state.scene_h = height;
     }
@@ -294,14 +296,22 @@ void SetUpscaleStatus(const char* text) {
               rex::cvar::GetFlagByName("gowj_upscale_status"));
 }
 
-bool ShouldJitter(uint64_t vs_float_bitmap0, uint32_t surface_pitch, const float* m) {
+// Whether a draw belongs to the player's view. The game also draws small pictures of the scene from other cameras, for
+// screens inside it, and it may do so before the main view. c0..c3: the w column of a ViewProjection matrix is the view
+// direction; full-screen passes and the HUD keep other data there.
+static bool IsMainView(const RegisterFile& regs, const float* m) {
+  const float w = 2.0f * std::fabs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XSCALE));
+  const float h = 2.0f * std::fabs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_YSCALE));
+  return g_state.scene_w && std::fabs(w - float(g_state.scene_w)) < 8.0f && std::fabs(h - float(g_state.scene_h)) < 8.0f &&
+         std::fabs(m[3] * m[3] + m[7] * m[7] + m[11] * m[11] - 1.0f) < 0.02f;
+}
+
+bool ShouldJitter(const RegisterFile& regs, uint64_t vs_float_bitmap0, const float* m) {
   if (!g_state.jitter_this_frame) return false;
   if ((vs_float_bitmap0 & 0xF) != 0xF) return false;
-  if (!g_state.scene_w || surface_pitch != g_state.scene_w) return false;
-  // The w column of a ViewProjection matrix is the view direction. Full-screen passes and the HUD keep
-  // other data in c0..c3. Once the camera of this frame is known the direction has to be the camera's.
+  if (regs.Get<reg::RB_SURFACE_INFO>().surface_pitch != g_state.scene_w || !IsMainView(regs, m)) return false;
+  // Once the camera of this frame is known the direction has to be the camera's.
   const float x = m[3], y = m[7], z = m[11];
-  if (!(std::fabs(x * x + y * y + z * z - 1.0f) < 0.02f)) return false;
   const SceneCamera& cam = g_state.camera;
   return !cam.valid || (std::fabs(x - cam.c[0][3]) < 1e-3f && std::fabs(y - cam.c[1][3]) < 1e-3f &&
                         std::fabs(z - cam.c[2][3]) < 1e-3f);
@@ -359,8 +369,8 @@ void JitterPixelsForFrame(uint32_t frame, float out[2]) {
   out[1] = float((Halton(i, 3) - 0.5) * s);
 }
 
-void NoteSceneDraw(const float* vs_consts, uint32_t color_fmt, uint32_t index_count) {
-  if (color_fmt != 3 || index_count < 30) return;
+void NoteSceneDraw(const RegisterFile& regs, const float* vs_consts, uint32_t color_fmt, uint32_t index_count) {
+  if (color_fmt != 3 || index_count < 30 || !IsMainView(regs, vs_consts)) return;
   for (int i = 0; i < 16; ++i) {
     for (int k = 0; k < 4; ++k)
       if (!std::isfinite(vs_consts[i * 4 + k]) || std::fabs(vs_consts[i * 4 + k]) > 1e7f) return;

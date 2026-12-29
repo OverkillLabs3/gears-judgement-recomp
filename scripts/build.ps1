@@ -118,7 +118,7 @@ if (-not $Version -and (Get-Content RELEASE_NOTES.md -TotalCount 1) -match 'v([0
 
 # The vendors' own signed libraries (put into out\gpu by build-gpu.ps1) sit next to the exe, where the game looks
 # for them. Without them the options that need them do nothing.
-foreach ($dll in 'nvngx_dlss.dll', 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll',
+foreach ($dll in 'nvngx_dlss.dll', 'nvngx_dlssg.dll', 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll',
                  'amd_fidelityfx_framegeneration_dx12.dll', 'libxess.dll', 'libxell.dll') {
     $src = Join-Path $root "out\gpu\$dll"
     if (Test-Path $src) { Copy-Item $src $pkg }

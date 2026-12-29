@@ -92,7 +92,7 @@ Microsoft Visual Studio redistributable terms.
 SDL GameControllerDB (gamecontrollerdb.txt): zlib License, community-maintained.
 
 
-NVIDIA DLSS (nvngx_dlss.dll): Copyright (c) NVIDIA Corporation. All rights reserved. Redistributed unmodified under the
+NVIDIA DLSS (nvngx_dlss.dll, nvngx_dlssg.dll): Copyright (c) NVIDIA Corporation. All rights reserved. Redistributed unmodified under the
 NVIDIA RTX SDKs License, https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt. This software contains source code
 provided by NVIDIA Corporation. NVIDIA, GeForce RTX, DLSS and Reflex are trademarks of NVIDIA Corporation.
 The Reflex calls use declarations from NVAPI (https://github.com/NVIDIA/nvapi), Copyright (c) NVIDIA CORPORATION &

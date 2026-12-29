@@ -111,8 +111,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   o += n * t0.x * (1.0 - o) * (1.0 - o);
   o = saturate(o);
   if (mode == 1) {
-    // The HUD: where the two pictures differ. Text and solid panels are taken as they are, a faint tint is
-    // added to the upscaled picture so that its detail stays.
+    // The HUD: where the two pictures differ. What it did to the game's own picture is done to the upscaled one:
+    // a dark panel takes a share of the light away, a bright one a share of the darkness. That is exact for black and
+    // white at any transparency, and nothing of the game's own picture, which jitters, shines through. Text and solid
+    // panels are taken as they are.
     float2 uv = (id.xy + 0.5) / size, n = t0.zz * float2(1.0, 0.0) + float2(0.0, p0), px = 1.0 / n;
     float3 near = 0.0;
     [unroll] for (int i = 0; i < 5; ++i) {
@@ -122,7 +124,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (max(near.r, max(near.g, near.b)) > 0.0015) {
       float3 w = saturate(cubic(with_hud, uv, n)), b = saturate(cubic(without_hud, uv, n));
       float m = max(near.r, max(near.g, near.b));
-      o = lerp(saturate(o + w - b), w, smoothstep(0.03, 0.15, m));
+      float3 dark = o * w / max(b, 0.004), bright = 1.0 - (1.0 - o) * (1.0 - w) / max(1.0 - b, 0.004);
+      o = lerp(saturate(lerp(dark, bright, step(b, w))), w, smoothstep(0.25, 0.5, m));
     }
   }
   dst[id.xy] = float4(o, 1.0);
@@ -171,7 +174,7 @@ struct Job {
   ID3D12Resource* warped = nullptr;  // owned by g.warped
   ID3D12Resource* near_depth = nullptr;
   ID3D12Resource* plain = nullptr;  // owned by g.plain: the final picture without the HUD, for frame generation
-  D3D12_GPU_DESCRIPTOR_HANDLE table_wb_warped = {}, table_copy = {}, table_near = {}, table_plain = {};
+  D3D12_GPU_DESCRIPTOR_HANDLE table_wb_warped = {}, table_copy = {}, table_near = {}, table_plain = {}, table_plain_warped = {};
   int fsr_major = 3;
   float cam_near = 10.0f, cam_far = 8000.0f, fov_y = 0.9f;
   D3D12_GPU_DESCRIPTOR_HANDLE table_mv, table_wb, table_in;
@@ -207,7 +210,7 @@ struct Gpu {
 };
 Gpu g;
 constexpr uint32_t kSlices = 8;
-constexpr uint32_t kPerSlice = 28;
+constexpr uint32_t kPerSlice = 32;
 
 typedef HRESULT(WINAPI* PFN_Compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*,
                                      LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
@@ -517,6 +520,9 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
     in.far_plane = j.cam_far;
     in.fov_y = j.fov_y;
     in.reset = j.reset;
+    in.view_projection = j.vp;
+    in.previous_view_projection = j.prev_vp;
+    in.translation = j.tdelta;
     for (int i = 0; i < 3; ++i) {
       in.right[i] = j.vp[i * 4];
       in.up[i] = j.vp[i * 4 + 1];
@@ -542,6 +548,7 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
     w.depth_width = j.rw;
     w.depth_height = j.rh;
     w.view_projection = j.vp;
+    w.near_plane = j.cam_near;
     warped = WarpRecord(g.device.Get(), list, w);
     Barrier(list, j.out, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   }
@@ -572,7 +579,8 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
       wb[38] = 0;
       Barrier(list, j.plain, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       list->SetComputeRoot32BitConstants(0, 40, wb, 0);
-      list->SetComputeRootDescriptorTable(1, j.table_plain);
+      // Turned like the picture with the HUD: HDR takes every difference between the two for the HUD.
+      list->SetComputeRootDescriptorTable(1, warped ? j.table_plain_warped : j.table_plain);
       list->Dispatch((j.ow + 7) / 8, (j.oh + 7) / 8, 1);
       Barrier(list, j.plain, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
@@ -582,6 +590,8 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
 }
 
 }  // namespace
+
+bool InvertMatrix(const double m[16], double out[16]) { return Invert4x4(m, out); }
 
 // 0 = off, 1 = DLSS, 2 = FSR 3.1, 3 = the newest FSR for the card, 4 = XeSS.
 static int SelectedBackend() {
@@ -637,6 +647,10 @@ static bool TargetSize(uint32_t* w, uint32_t* h) {
 bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, ID3D12Resource* without_hud, uint32_t mapping, uint32_t in_w, uint32_t in_h,
                   FinalImage& result) {
   FrameState& st = State();
+  if (in_w >= 1024 && in_h >= 432) {
+    st.shown_w = in_w / std::max(st.scale_x, 1u);
+    st.shown_h = in_h / std::max(st.scale_y, 1u);
+  }
   // Retire finished jobs and graveyard entries.
   for (size_t i = 0; i < g.jobs.size();) {
     if (cp.GetCompletedSubmission() >= g.jobs[i]->submission)
@@ -909,7 +923,13 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, ID3D12Resour
     srv(job->color.Get(), frame_format, 25, mapping);
     srv(job->color.Get(), frame_format, 26, mapping);
     uav(job->plain, DXGI_FORMAT_R10G10B10A2_UNORM, 27);
+    srv(job->warped ? job->warped : job->out, DXGI_FORMAT_R16G16B16A16_FLOAT, 28);
+    srv(job->color.Get(), frame_format, 29, mapping);
+    srv(job->color.Get(), frame_format, 30, mapping);
+    uav(job->plain, DXGI_FORMAT_R10G10B10A2_UNORM, 31);
   }
+  job->table_plain_warped = gpu;
+  job->table_plain_warped.ptr += 28ull * g.inc;
   job->table_plain = gpu;
   job->table_plain.ptr += 24ull * g.inc;
   job->table_copy = gpu;
@@ -919,7 +939,7 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, ID3D12Resour
   job->table_wb.ptr += 4ull * g.inc;
 
   {
-    static const char* kNames[] = {"Performance", "Balanced", "Quality", "Ultra Performance", "Ultra Quality", "Native"};
+    static const char* kNames[] = {"Performance", "Balanced", "Quality", "Performance", "Ultra Quality", "Native"};
     char buf[160];
     const std::string name = job->backend == 0   ? mode == 5 ? "DLAA" : "DLSS"
                              : job->backend == 2 ? "XeSS"

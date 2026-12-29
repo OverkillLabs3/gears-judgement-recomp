@@ -152,7 +152,7 @@ foreach ($dll in 'rexgpu-xenos.dll', 'rexruntime.dll') {
 }
 # The official, signed runtime libraries the game loads next to the exe (redistribution is permitted
 # by all three vendors; see THIRD_PARTY_NOTICES.txt).
-Copy-Item (Join-Path $dlss 'lib\Windows_x86_64\rel\nvngx_dlss.dll') $outDir -Force
+foreach ($n in 'nvngx_dlss.dll', 'nvngx_dlssg.dll') { Copy-Item (Join-Path $dlss "lib\Windows_x86_64\rel\$n") $outDir -Force }
 foreach ($n in 'loader', 'upscaler', 'framegeneration') {
     Copy-Item (Join-Path $ffx "Kits\FidelityFX\signedbin\amd_fidelityfx_${n}_dx12.dll") $outDir -Force
 }

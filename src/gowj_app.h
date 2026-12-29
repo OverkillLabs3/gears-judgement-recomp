@@ -43,6 +43,11 @@
 #include "gowj_perf_watch.h"
 #include "gowj_coalesced.h"
 #include "gowj_quality.h"
+#include "gowj_render_scale.h"
+#ifdef _WIN32
+#include "gowj_preload.h"
+#include "gowj_pso_library.h"
+#endif
 #include "gowj_perf_watch.h"
 #include "gowj_crash_watch.h"
 
@@ -457,6 +462,13 @@ class GowjApp : public rex::ReXApp {
     // measured to leave a 1280x720 back buffer.
     bool mode_ok = SetIfUnset("video_mode_width", "1280") &&
                    SetIfUnset("video_mode_height", "720");
+    // A window gets the shape of the picture, which would be squeezed into a 16:9 one.
+    uint32_t across = 1280, up = 720;
+    GowjPictureShape(&across, &up);
+    if (across != 1280 || up != 720) {
+      SetIfUnset("window_width", std::to_string(across));
+      SetIfUnset("window_height", std::to_string(up));
+    }
     // EDRAM-resolve flags that keep a scaled raster correct.
     static constexpr const char* kResDefaults[][2] = {
         {"clear_memory_page_state", "true"},
@@ -685,6 +697,7 @@ class GowjApp : public rex::ReXApp {
       const auto opts = rex::glue::OptionsFromConfig(paths.config_path, quality_plan_.low_end, quality_plan_.tier >= 1, quality_plan_.tier,
                                                   rex::glue::QualityDrawDistanceSteps(quality_plan_.gpu_name));
       _putenv_s("GOWJ_NATIVE_KEYS", rex::glue::ForwardedKeys(opts).c_str());
+      _putenv_s("GOWJ_PROMPT_KEYS", rex::glue::PromptKeys(opts).c_str());
       const auto co = rex::glue::PrepareCoalescedOverrides(paths.game_data_root, paths.cache_root, opts);
       vfs_overrides = co.overrides;
       low_end_summary_ = co.summary;
@@ -736,7 +749,16 @@ class GowjApp : public rex::ReXApp {
   // Run from OnPreLaunchModule rather than earlier: the overlay binds
   // (bind_console, bind_settings, ...) are registered by RegisterBind() when the
   // ImGui dialogs are built, which is after logging and path setup.
-  void OnPreLaunchModule() override { DumpCvarRegistry(); }
+  void OnPreLaunchModule() override {
+    DumpCvarRegistry();
+#ifdef _WIN32
+    // The runtime reads its shader store right after this. The list was made with the fast renderer.
+    if (rex::cvar::GetFlagByName("gowj_renderer") != "standard") {
+      rex::glue::PreloadShaders(paths_.game_data_root, paths_.cache_root);
+      rex::glue::StartWithStoredPipelines();
+    }
+#endif
+  }
   void DumpCvarRegistry() {
     std::error_code ec;
     std::filesystem::path out_path =

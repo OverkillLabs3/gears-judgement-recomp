@@ -441,8 +441,9 @@ uint32_t HookPresent(void* self, bool execute_ui_drawers) {
   PollPixTrigger();
   LARGE_INTEGER owned;
   QueryPerformanceCounter(&owned);
-  const bool fresh = g_guest_seq.load(std::memory_order_relaxed) !=
-                     g_shown_seq.load(std::memory_order_relaxed);
+  // Taken before: a frame that arrives while this one is presented has not been shown.
+  const uint64_t seq = g_guest_seq.load(std::memory_order_acquire);
+  const bool fresh = seq != g_shown_seq.load(std::memory_order_relaxed);
   if (!fresh) {
     // Counted even when limiting is off: this is the waste itself, and having it
     // on the record in a baseline run is what sizes the fix.
@@ -464,8 +465,7 @@ uint32_t HookPresent(void* self, bool execute_ui_drawers) {
   LARGE_INTEGER done;
   const uint32_t result = g_present_orig(self, execute_ui_drawers);
   QueryPerformanceCounter(&done);
-  g_shown_seq.store(g_guest_seq.load(std::memory_order_relaxed),
-                   std::memory_order_relaxed);
+  g_shown_seq.store(seq, std::memory_order_relaxed);
   g_last_present = done;
   if (fresh) {
     NoteScanoutPhase(NowUs());
@@ -566,11 +566,20 @@ std::atomic<uint64_t> g_pace_locked{0};   // slots steered onto scanout phase
 
 // gowj_pace_smooth: how long frames take at the moment. Only a frame that comes more than 5% earlier than that is held
 // back, which takes the sting out of a short frame after a long one. The rhythm itself comes from the graphics card
-// (d3d12_frames_in_flight), so holding a frame costs next to nothing and never pulls the frame rate down: a lighter
-// scene shortens the frames by up to 5% each. Used by the pacing thread only.
+// (d3d12_frames_in_flight), so holding a frame costs next to nothing. Several early frames in a row are not unrest but a
+// lighter scene, most of all after a loading screen with its 30 frames a second: that is followed at once. Used by the
+// pacing thread only.
 struct TypicalInterval {
   double us = 0;
   uint64_t last = 0;
+  int early = 0;
+
+  // Before a frame that is ready now is held back. False when it should not be.
+  bool Hold(uint64_t now) {
+    if (++early < 8) return true;
+    us = std::min(us, double(now - last));
+    return false;
+  }
 
   void Released(uint64_t now) {
     if (last) {
@@ -647,10 +656,21 @@ void PaceToGrid() {
     // ahead and forced an every-other-frame 12.5 ms / 20.8 ms sawtooth in scenes
     // running just below the target rate.
     g_pace_missed.fetch_add(1, std::memory_order_relaxed);
+    g_typical.early = 0;
     g_typical.Released(now);
     g_pace_anchor = now;
     g_pace_due = now;
     return;
+  }
+  if (g_pace_interval_us > limit_us && !g_typical.Hold(now)) {
+    g_pace_interval_us = std::max(g_typical.Earliest(), limit_us);
+    g_pace_due = g_typical.last + g_pace_interval_us;
+    if (now >= g_pace_due) {
+      g_typical.Released(now);
+      g_pace_anchor = now;
+      g_pace_due = now;
+      return;
+    }
   }
   // Phase lock: pull each slot onto (scanout edge - lead) so the present lands
   // just before a blank rather than just after one. Only steers once the phase
@@ -782,9 +802,9 @@ bool HookRefresh(void* self, uint32_t mailbox_index, uint32_t frontbuffer_w,
   QueryPerformanceCounter(&done);
   if (result) {
     // Only a true return means new guest pixels exist to show.
+    GowjFrameGenReady();  // first: the counter lets the window's thread paint it
     g_guest_seq.fetch_add(1, std::memory_order_release);
     rex::glue::LatencyFrameDone();
-    GowjFrameGenReady();
 #ifdef GOWJ_DEV_TOOLS
     GowjLatencyCamera();
 #endif

@@ -14,15 +14,19 @@
   graph. F9 still works. It is off at the start unless you switch it on in the launcher.
 - **Up to 4K.** The game can draw at 720p, 1440p or 4K with correct colours. Dark scenes used to turn green at 1440p and
   blue at 4K.
+- **Ultrawide.** 21:9, 32:9 and 16:10 screens show more of the world at the sides or above and below. The HUD and films
+  keep their shape.
 - **Much faster, on every graphics card.** The new Fast renderer is the default for AMD, Intel and NVIDIA. It draws
   into ordinary textures instead of a model of the console's video memory, asks for visibility results without stopping
   the card, and leaves out copies nothing reads. *Graphics > Renderer: Standard* is the older way.
 - **DLSS, FSR 4 / 3.1 and XeSS.** They rebuild a 1440p or 4K picture from 720p, without the flicker that kept them out of
-  earlier versions. *Auto* picks the best one for your card; it stays off on integrated graphics.
+  earlier versions. *Auto* picks the best one for your card; it stays off on integrated graphics. *Upscaling quality* sets how much the
+  game draws itself.
 - **Low latency.** NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL, and a built-in way on every other card. At a 60 FPS limit
   input reaches the finished picture in 13.5 ms instead of 44.
-- **Frame generation** with FSR, on every card. **Frame warp** turns the finished picture to where you aim, on every card,
-  or as NVIDIA Reflex 2 with your own `nvngx_latewarp.dll`.
+- **Frame generation:** DLSS 2x, 3x and 4x on GeForce RTX, FSR on every card. The pictures are timed to the game's own motion and the refresh rate.
+- **Even motion:** the game used to measure its own frames up to a third too long or too short, so movement was uneven at any frame rate. It now gets an even time step.
+- **Button prompts** in the game's icons show your keys, Xbox buttons or PlayStation buttons, whichever you are using.
 - **HDR output.** Fire, sparks and lamps use the brightness of an HDR screen.
 - **Neural rendering (experimental).** DLSS 5 with your own `nvngx_dlssnr.dll`, off by default.
 - **Direct mouse.** A leftover of the console's stick easing is gone, so the camera stops when the mouse stops. If turning
@@ -31,10 +35,16 @@
   that looked like stutter. Mouse turns follow the game's own time step.
 - **Quality levels set everything.** Picking Low, Medium or High in the launcher also sets resolution, anti-aliasing,
   filtering, draw distance and detail. Low is light but keeps the lighting and colours.
+- **Shaders compiled ahead.** The first start prepares the shaders of the whole game, read from your own game files, and
+  shows how far it is. They used to be compiled in the middle of play. Press Esc to play at once; the rest is then compiled
+  in the background.
+- **Neural rendering has its settings:** three styles, the model, strength and input size, in the launcher and the menu.
 - **Lights no longer shine through walls.**
 
 ## Fixed
 
+- The first start after an update, a new driver or a new card could show a black window for up to a minute. The stored
+  graphics pipelines now survive updates.
 - The picture could freeze for good while the sound went on, most often in heavy fights or after Alt+Tab.
 - Crash a few seconds after the start, most often in Spanish.
 - Crash while closing the game.
@@ -63,4 +73,3 @@
 - FSR 4, Anti-Lag 2, XeLL and XeSS on Intel cards have not been tried on such cards.
 - Drawing at 4K without an upscaler needs a fast graphics card.
 - A few in-game hint icons still show controller buttons.
-- The first minutes can stutter while shaders build.

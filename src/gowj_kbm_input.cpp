@@ -288,6 +288,16 @@ REXCVAR_DEFINE_DOUBLE(mnk_menu_mouse_step, 120.0, "mnk",
 static std::atomic<int64_t> g_virt_face_ms{0};
 static std::atomic<int64_t> g_virt_any_ms{0};
 extern "C" int64_t GowjVirtualFaceMs() { return g_virt_face_ms.load(std::memory_order_relaxed); }
+// What the keyboard and mouse themselves press on the virtual pad.
+static std::atomic<uint16_t> g_own_buttons{0};
+static std::atomic<bool> g_own_sticks{false};
+// The state the game gets: anything in it that does not come from here comes from a real controller.
+extern "C" void GowjNotePadState(uint16_t buttons, int lx, int ly, int rx, int ry) {
+  constexpr int kMoved = 12000;
+  const bool sticks = !g_own_sticks.load(std::memory_order_relaxed) &&
+                      (std::abs(lx) > kMoved || std::abs(ly) > kMoved || std::abs(rx) > kMoved || std::abs(ry) > kMoved);
+  if (sticks || (buttons & ~g_own_buttons.load(std::memory_order_relaxed))) GowjNativeNotePadActivity();
+}
 extern "C" int64_t GowjVirtualAnyMs() { return g_virt_any_ms.load(std::memory_order_relaxed); }
 
 static bool InMenus() { return REXCVAR_GET(mnk_raw_look) && !RawLookConsumerLive(); }
@@ -367,6 +377,22 @@ extern "C" int GowjRawLookAxis(int axis, float axis_sign, float stick_angle,
   g_step[axis].store(dt, std::memory_order_relaxed);
 #ifdef GOWJ_DEV_TOOLS
   if (axis == 0) rex::glue::FrameLogNote(2, uint64_t(double(dt) * 1e6));
+  if (axis == 0) {  // the game's own time step, frame by frame
+    static double sum = 0, square = 0;
+    static int n = 0;
+    static std::string first;
+    const double ms = double(dt) * 1000;
+    sum += ms;
+    square += ms * ms;
+    if (n < 120) first += std::to_string(int(std::lround(ms * 10))) + " ";
+    if (++n == 240) {
+      const double mean = sum / n;
+      REXLOG_WARN("EVEN step: {:.2f} ms, spread {:.0f}%: {}", mean, 100 * std::sqrt(std::max(0.0, square / n - mean * mean)) / mean, first);
+      sum = square = 0;
+      n = 0;
+      first.clear();
+    }
+  }
 #endif
   const float bank = GowjRawLookUnits(axis);
   if (bank == 0.0f) return 0;  // a stick-only frame: leave the guest's own value
@@ -470,7 +496,7 @@ constexpr DefaultBind kPreferredBinds[] = {
     // console guest has only the one interact button, so BOTH keys drive A.
     {"keybind_a", "Return,Space"},      // cover / interact / use / revive / accept
     {"keybind_b", "Backspace"},          // menu back (gameplay uses the engine's own bindings)
-    {"keybind_x", "R"},                  // reload / rev chainsaw
+    {"keybind_x", "R,E"},                // menu X action; E also where the game's own keys are not in charge
     // Y is weapon-swap (confirmed by the in-game tutorial prompt). There is no
     // keyboard key for it in the player's PC list - the wheel pulses Y directly
     // (OnMouseWheel), so leave the binding empty rather than steal a letter.
@@ -992,6 +1018,8 @@ X_RESULT GowjKbmInputDriver::GetDeviceState(DeviceId id,
       -kStickMax, kStickMax);
 
   uint16_t buttons = buttons_.load(std::memory_order_relaxed);
+  g_own_buttons.store(uint16_t(buttons | sticky_buttons_.load(std::memory_order_relaxed)), std::memory_order_relaxed);
+  g_own_sticks.store(lx_.load(std::memory_order_relaxed) || ly_.load(std::memory_order_relaxed) || rx || ry, std::memory_order_relaxed);
 #ifdef GOWJ_DEV_TOOLS
   buttons |= RemotePadButtons();  // GOWJ_REMOTE_PAD=1: test rigs drive the pad through gowj_pad.txt
 #endif
@@ -1012,7 +1040,9 @@ X_RESULT GowjKbmInputDriver::GetDeviceState(DeviceId id,
     constexpr uint16_t kFace = kBtnA | kBtnB | kBtnX | kBtnY | kBtnLShoulder | kBtnRShoulder | kBtnLThumb | kBtnRThumb;
     const int64_t now = int64_t(NowMs());
     if (buttons & kFace) g_virt_face_ms.store(now, std::memory_order_relaxed);
-    if (buttons) g_virt_any_ms.store(now, std::memory_order_relaxed);
+    if (buttons || lt_.load(std::memory_order_relaxed) || rt_.load(std::memory_order_relaxed) || lx_.load(std::memory_order_relaxed) ||
+        ly_.load(std::memory_order_relaxed) || rx || ry)
+      g_virt_any_ms.store(now, std::memory_order_relaxed);
   }
   out_state->packet_number = packet_.load(std::memory_order_relaxed);
   out_state->gamepad.buttons = buttons;
@@ -1099,6 +1129,11 @@ extern "C" void GowjTestInput(char kind, int a, int b) {
       g_test_driver->OnKeyUp(up);
       return;
     }
+    if (kind == 'd' || kind == 'u') {  // the left button goes down or up
+      MouseEvent press(g_test_window, MouseEvent::Button::kLeft, 100, 100);
+      kind == 'd' ? g_test_driver->OnMouseDown(press) : g_test_driver->OnMouseUp(press);
+      return;
+    }
     MouseEvent move(g_test_window, MouseEvent::Button::kNone, a, b);
     g_test_driver->OnMouseMove(move);
     if (kind != 'c') return;
@@ -1128,10 +1163,12 @@ void GowjKbmInputDriver::UpdateCapture() {
               has_focus_.load(std::memory_order_relaxed) &&
               !overlay_open_.load(std::memory_order_relaxed) &&
               !rex::glue::OverlayMenuOpen();
+  // The keys stay with the game when only the pointer was let go (F1).
+  GowjNativeSetActive(has_focus_.load(std::memory_order_relaxed) && !overlay_open_.load(std::memory_order_relaxed) &&
+                      !rex::glue::OverlayMenuOpen());
   if (mouse_captured_.exchange(want, std::memory_order_relaxed) == want) {
     return;
   }
-  GowjNativeSetActive(want);
   ApplyMouseCapture();
 }
 

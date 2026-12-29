@@ -175,6 +175,17 @@ The launcher updates itself from the **latest** release on GitHub. For that the 
 
 GitHub's own SHA-256 of each file is used as the check, so nothing else has to be uploaded.
 
+## The shader list
+
+`src/shader_list.bin` names the shaders and pipelines that the first start prepares (`src/gowj_preload.cpp`). It is only
+needed again when the runtime's shader or pipeline format changes, or to add what is still missing:
+
+1. Build `tools/shader_index.cpp` together with `src/gowj_packages.cpp` and `src/gowj_lzx.cpp`, and run it on the
+   game's `GearGame/CookedXbox360` folder. Its output holds game code: keep it to yourself.
+2. Play. A build with `GOWJ_DEV_TOOLS` can also fly through a level by itself: `GOWJ_TOUR=700_6` (frames before it starts,
+   frames per view) with `GOWJ_COALESCED_EXTRA` naming the level. `GOWJ_PRELOAD=0` shows what is met without the list.
+3. `python tools/build_shader_list.py index.bin src/shader_list.bin <cache/shaders/shareable> [more ...]`
+
 ## Linux and macOS (in development)
 
 The game also builds for Linux (x86-64 and ARM64) and for macOS on Apple silicon, with the Vulkan renderer and the

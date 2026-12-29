@@ -19,6 +19,20 @@ and can be A/B'd without a rebuild:
                          827CBD8C lwz r11,128(r10)  -> li r11,0
   id 5 full-res occl.    827DD9B8 lwz r11,3216(r28) -> li r11,0       (gfx/gowj_occlusion_full_res=true)
                          827E1BC8 lwz r11,3216(r14) -> li r11,0
+  id 6 wide screens      826401F0 fmr f1,f2, right before the view's projection is made
+                         (ULocalPlayer::CalcSceneView): f3 and f4 are what the tangent of the angle is
+                         divided by across and up. The engine keeps the angle across, so a wide picture
+                         would lose its top and bottom; GowjWidenView (src/gowj_render_scale.cpp) keeps
+                         the height of 16:9 and shows more at the sides. Not from xenia-canary.
+  id 7 wide screens      82369A9C stfs f0,200(r3), the strength of the dark picture edges. The shader
+                         leaves 1 - (strength * distance^2 - 0.1) of the light, the distance from the
+                         centre measured in picture heights: nothing at the sides of a wide picture.
+  id 8 tests only        8263FEA0 lwz r10,884(r11), after the camera of a view is known (r24 = place,
+                         r29 = aim): development builds fly through a level to meet its shaders
+                         (GowjTourView in src/gowj_render_scale.cpp). Does nothing otherwise.
+  id 9 even time steps   829D7830 addi r1,r1,208, the end of appUpdateTimeAndHandleMaxTickRate, which has just
+                         measured GDeltaTime (r26 + 22784): GowjTimeStep (src/gowj_game_patches.cpp) evens
+                         it out. Not from xenia-canary.
 
 Note: xenia-canary's "Occlusion Query Fix" listed 827DE330 / 827E2540 (shifted offsets);
 in this retail disc image (media 3528321A), GSceneRenderTargets.bUseDownsizedOcclusionQueries
@@ -37,7 +51,11 @@ import re
 import sys
 
 MARK = "GOWJ GAMEPATCH"
-DECL = f'extern "C" int GowjGamePatch(int id);  // {MARK}\n'
+DECL = (f'extern "C" int GowjGamePatch(int id);  // {MARK}\n'
+        f'extern "C" void GowjWidenView(double* across, double* up);  // {MARK}\n'
+        f'extern "C" double GowjWideVignette(double strength);  // {MARK}\n'
+        f'extern "C" void GowjTourView(unsigned char* base, unsigned place, unsigned aim);  // {MARK}\n'
+        f'extern "C" double GowjTimeStep(double seconds);  // {MARK}\n')
 
 # (address, function start, expected comment, expected C++ body, patched C++ body, id)
 SITES = [
@@ -69,6 +87,19 @@ SITES = [
     (0x827E1BC8, 0x827E1B38, "lwz r11,3216(r14)",
      ["ctx.r11.u64 = REX_LOAD_U32(ctx.r14.u32 + 3216);"],
      "ctx.r11.u64 = GowjGamePatch(5) ? 0 : REX_LOAD_U32(ctx.r14.u32 + 3216);", 5),
+    (0x8263FEA0, 0x8263FC68, "lwz r10,884(r11)",
+     ["ctx.r10.u64 = REX_LOAD_U32(ctx.r11.u32 + 884);"],
+     "GowjTourView(base, ctx.r24.u32, ctx.r29.u32); ctx.r10.u64 = REX_LOAD_U32(ctx.r11.u32 + 884);", 8),
+    (0x826401F0, 0x8263FC68, "fmr f1,f2",
+     ["ctx.fpscr.disableFlushMode();", "ctx.f1.f64 = ctx.f2.f64;"],
+     "ctx.fpscr.disableFlushMode(); GowjWidenView(&ctx.f3.f64, &ctx.f4.f64); ctx.f1.f64 = ctx.f2.f64;", 6),
+    (0x82369A9C, 0x823699F8, "stfs f0,200(r3)",
+     ["temp.f32 = float(ctx.f0.f64);", "REX_STORE_U32(ctx.r3.u32 + 200, temp.u32);"],
+     "temp.f32 = float(GowjWideVignette(ctx.f0.f64)); REX_STORE_U32(ctx.r3.u32 + 200, temp.u32);", 7),
+    (0x829D7830, 0x829D7500, "addi r1,r1,208",
+     ["ctx.r1.s64 = ctx.r1.s64 + 208;"],
+     "{ PPCRegister step; step.u64 = REX_LOAD_U64(ctx.r26.u32 + 22784); step.f64 = GowjTimeStep(step.f64); "
+     "REX_STORE_U64(ctx.r26.u32 + 22784, step.u64); } ctx.r1.s64 = ctx.r1.s64 + 208;", 9),
 ]
 
 INSN = re.compile(r"^\s*// [a-z]")

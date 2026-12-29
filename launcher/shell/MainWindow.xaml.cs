@@ -135,6 +135,25 @@ public partial class MainWindow : Window
     }
 
     private void Changed() { dirty = true; Say("Unsaved changes"); }
+    private void Changed(Setting setting)
+    {
+        Changed();
+        if (game.Decides(setting)) Dispatcher.BeginInvoke(() => Show(page, false));   // after the list has closed
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool EnumDisplaySettingsW(string? device, int mode, [In, Out] byte[] settings);
+    // Lines of the main screen, whatever its scaling: dmPelsHeight of a DEVMODEW.
+    private static int ScreenLines()
+    {
+        var mode = new byte[220]; BitConverter.GetBytes((short)220).CopyTo(mode, 68);
+        return EnumDisplaySettingsW(null, -1, mode) ? BitConverter.ToInt32(mode, 176) : 1080;
+    }
+    private static string UpscalingName(int drawn, int screen, bool brief)
+    {
+        double part = (double)drawn / screen;
+        string name = part > 0.95 ? "Native" : part > 0.6 ? "Quality" : "Performance";
+        return brief ? name : $"{name} (draws {(drawn == 2160 ? "4K" : drawn + "p")})";
+    }
     private void SaveClick(object sender, RoutedEventArgs e) => TrySave();
     private void ResetClick(object sender, RoutedEventArgs e)
     {
@@ -217,7 +236,8 @@ public partial class MainWindow : Window
         {
             int column = Array.IndexOf(heights, heights.Min());
             var body = new StackPanel();
-            foreach (var setting in card.Settings) body.Children.Add(Row(setting));
+            foreach (var setting in card.Settings.Where(game.Shown)) body.Children.Add(Row(setting));
+            if (body.Children.Count == 0) continue;
             if (card.Note.Length != 0) { var note = Label(card.Note, 12, "Muted"); note.Margin = new(0, 6, 0, 0); body.Children.Add(note); }
             var section = Section(card.Title.ToUpperInvariant(), body); section.Margin = new(0, 0, 0, 26);
             stacks[column].Children.Add(section);
@@ -230,16 +250,23 @@ public partial class MainWindow : Window
 
     private FrameworkElement Row(Setting setting, bool quick = false)
     {
-        var row = new Border { Background = Brushes.Transparent, BorderBrush = (Brush)FindResource("Line"), BorderThickness = new(0, 0, 0, quick ? 0 : 1), Padding = new(0, 8, 0, 12), ToolTip = setting.Hint.Length == 0 ? null : setting.Hint };
+        var row = new Border { Background = Brushes.Transparent, BorderBrush = (Brush)FindResource("Line"), BorderThickness = new(0, 0, 0, quick ? 0 : 1), Padding = new(0, 8, 0, 12) };
+        var hint = setting.Hint;
         ToolTipService.SetInitialShowDelay(row, 700);
-        row.MouseEnter += (_, _) => { Status.Text = setting.Hint; Status.Foreground = (Brush)FindResource("Muted"); };
+        row.MouseEnter += (_, _) => { Status.Text = hint; Status.Foreground = (Brush)FindResource("Muted"); };
         row.MouseLeave += (_, _) => Status.Text = status;
-        var label = Label(setting.Label);
+        bool locked = game.Locked(setting);
+        var upscaled = setting.Upscaled is { } u && game.Holds(u.When) ? u : null;
+        if (upscaled != null) hint = upscaled.Hint;
+        if (locked) hint = $"Not available: {setting.Needs} is not next to this launcher. It is NVIDIA's own file and not included. Copy yours here and start the launcher again.";
+        if (locked) row.Opacity = 0.6;
+        row.ToolTip = hint.Length == 0 ? null : hint;
+        var label = Label(upscaled?.Label ?? setting.Label + (locked ? $"\nneeds {setting.Needs}" : ""), color: locked ? "Muted" : "Text");
         if (setting.Kind == "toggle")
         {
-            var line = new DockPanel { Height = 26 };
-            var check = new CheckBox { IsChecked = setting.Selected == 1, ToolTip = null };
-            check.Click += (_, _) => { setting.Selected = check.IsChecked == true ? 1 : 0; Changed(); };
+            var line = new DockPanel { MinHeight = 26 };
+            var check = new CheckBox { IsChecked = setting.Selected == 1 && !locked, IsEnabled = !locked, ToolTip = null };
+            check.Click += (_, _) => { setting.Selected = check.IsChecked == true ? 1 : 0; Changed(setting); };
             DockPanel.SetDock(check, Dock.Right); AutomationProperties.SetName(check, setting.Label);
             line.Children.Add(check); line.Children.Add(Centered(label)); row.Child = line;
             return row;
@@ -257,13 +284,19 @@ public partial class MainWindow : Window
         }
         if (setting.Kind == "keys") { row.Child = null; var line = new DockPanel { Height = 26 }; line.Children.Add(KeyField(setting)); line.Children.Add(Centered(label)); row.Child = line; return row; }
         stack.Children.Add(label);
-        var options = setting.Options.Select(o => o.Text).ToList();
+        // With an upscaler, what it can start from: never more than the screen has.
+        int screen = upscaled == null ? 0 : ScreenLines();
+        var listed = Enumerable.Range(0, setting.Options.Count).Where(i => upscaled == null || i == setting.Selected || setting.Options[i].Height <= screen).ToList();
+        var options = listed.Select(i => upscaled == null ? setting.Options[i].Text : UpscalingName(setting.Options[i].Height, screen, quick)).ToList();
+        if (upscaled != null) { listed.Reverse(); options.Reverse(); }
         bool custom = setting.Selected < 0;
         if (custom) options.Insert(0, "Custom (set in the settings file)");
-        var combo = new ComboBox { ItemsSource = options, SelectedIndex = custom ? 0 : setting.Selected, Margin = new(0, 8, 0, 0) };
+        var combo = new ComboBox { ItemsSource = options, SelectedIndex = custom ? 0 : locked ? 0 : listed.IndexOf(setting.Selected), IsEnabled = !locked, Margin = new(0, 8, 0, 0) };
         void Pick()
         {
-            setting.Selected = combo.SelectedIndex - (custom ? 1 : 0); Changed();
+            int at = combo.SelectedIndex - (custom ? 1 : 0), before = setting.Selected;
+            setting.Selected = at < 0 ? -1 : listed[at]; Changed(setting);
+            StartFromLess(setting, before);
             if (setting.Selected < 0 || setting.Options[setting.Selected].Also is not { Count: > 0 } also) return;
             foreach (var (id, option) in also) game.AllSettings.Single(s => s.Id == id).Selected = option;
             Dispatcher.BeginInvoke(() => Show(page, false));   // after the list has closed
@@ -273,6 +306,18 @@ public partial class MainWindow : Window
         combo.PreviewMouseLeftButtonUp += (_, e) => { if (e.OriginalSource is DependencyObject o && ItemsControl.ContainerFromElement(combo, o) is ComboBoxItem { IsSelected: true }) Pick(); };
         AutomationProperties.SetName(combo, setting.Label); stack.Children.Add(combo);
         return row;
+    }
+
+    // Switching an upscaler on while the game draws as much as the screen has: there would be nothing to upscale.
+    private void StartFromLess(Setting changed, int before)
+    {
+        foreach (var size in game.AllSettings.Where(s => s.Upscaled != null && s.Upscaled.When.StartsWith(changed.Id + "=")))
+        {
+            int now = changed.Selected; changed.Selected = before; bool was = game.Holds(size.Upscaled!.When); changed.Selected = now;
+            if (was || !game.Holds(size.Upscaled.When) || size.Selected < 0 || size.Options[size.Selected].Height < ScreenLines()) continue;
+            int less = size.Options.FindLastIndex(o => o.Height < ScreenLines());
+            if (less >= 0) size.Selected = less;
+        }
     }
 
     // ---- keys --------------------------------------------------------------------------------
@@ -396,7 +441,7 @@ public partial class MainWindow : Window
 
         var quickTitle = Label("QUICK SETTINGS", 16, heading: true); quickTitle.HorizontalAlignment = HorizontalAlignment.Center; quickTitle.Margin = new(0, 40, 0, 6); stack.Children.Add(quickTitle);
         var quick = new System.Windows.Controls.Primitives.UniformGrid { Columns = Math.Max(1, game.Quick.Length), Width = 760 };
-        foreach (var setting in QuickSettings()) quick.Children.Add(new Border { Margin = new(6, 0, 6, 0), Child = Row(setting, true) });
+        foreach (var setting in QuickSettings().Where(game.Shown)) quick.Children.Add(new Border { Margin = new(6, 0, 6, 0), Child = Row(setting, true) });
         stack.Children.Add(quick);
         return stack;
     }

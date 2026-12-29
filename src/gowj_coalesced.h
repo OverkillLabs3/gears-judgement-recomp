@@ -37,6 +37,7 @@ struct CoalescedOptions {
   // Key = a name in [ControllerFont] of GearGameUI.int ("Controller_A"), value = the label shown.
   // Empty means "leave the pad glyphs alone".
   std::vector<std::pair<std::string, std::string>> prompt_labels;
+  bool playstation = false;  // the labels are the names of PlayStation buttons
   bool no_camera_shake = false;
   float draw_distance = 0;  // MaxDrawDistanceScale (stock 1.0); 0 = leave the game's value
   int fov = 0;  // 0 = the game's own value, otherwise the gameplay camera's FOVAngle in degrees
@@ -58,6 +59,8 @@ CoalescedOptions OptionsFromConfig(const std::filesystem::path& config, bool low
 
 // Comma-separated engine key names the native input pump must watch for these bindings.
 std::string ForwardedKeys(const CoalescedOptions& options);
+// The first key of every pad button for the icons of gowj_button_art.h, in the order of its ButtonId, separated by "|".
+std::string PromptKeys(const CoalescedOptions& options);
 
 // Reads one `key = value` from a TOML file ("" when absent); quotes are stripped.
 std::string ReadTomlValue(const std::filesystem::path& file, const std::string& key);

@@ -19,6 +19,7 @@
 #include "gowj_native_input.h"
 
 #include "gowj_keys.h"
+#include "gowj_prompts.h"
 
 #include "gowj_platform.h"
 
@@ -66,6 +67,7 @@ std::atomic<int64_t> g_last_kbm_ms{0};
 std::atomic<int64_t> g_last_axis_ms{0};  // last stick axis event the engine's pad path delivered to the player input
   // last key, mouse button, wheel or mouse movement
 thread_local bool t_in_native_call = false;
+std::unordered_set<uint32_t> g_dropped;          // pad buttons whose press was dropped as a duplicate of a key
 std::unordered_set<uint32_t> g_swallow_buttons;  // face, shoulder and stick-click pad buttons
 std::unordered_set<uint32_t> g_pad_buttons;  // name indices of the pad's button keys
 std::unordered_set<uint32_t> g_pad_axes;     // ... and of its stick axes                    // pending wheel notches (+up / -down)
@@ -91,15 +93,42 @@ int64_t NowMs() {
       .count();
 }
 
+// Which pages of the console's memory are there, as of the start of a scan. An exception for each wrong address takes a
+// lock that the game needs too, and asking Windows for each address made the scan take minutes.
+std::vector<bool> g_pages;
+uint8_t* g_pages_base = nullptr;
+
+void FindPages(uint8_t* membase) {
+  std::vector<bool> pages(1u << 20);
+  uint8_t* const end = membase + 0x100000000ULL;
+  MEMORY_BASIC_INFORMATION mbi{};
+  for (uint8_t* p = membase; p < end && VirtualQuery(p, &mbi, sizeof(mbi)); p = static_cast<uint8_t*>(mbi.BaseAddress) + mbi.RegionSize) {
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) || (mbi.Protect & 0xFF) == PAGE_NOACCESS) continue;
+    const size_t last = std::min<size_t>(size_t(static_cast<uint8_t*>(mbi.BaseAddress) + mbi.RegionSize - membase) >> 12, pages.size());
+    for (size_t i = size_t(p - membase) >> 12; i < last; ++i) pages[i] = true;
+  }
+  g_pages = std::move(pages);
+  g_pages_base = membase;
+}
+
+bool PageThere(const uint8_t* p) { return p >= g_pages_base && size_t(p - g_pages_base) >> 12 < g_pages.size() && g_pages[size_t(p - g_pages_base) >> 12]; }
+
 // Faulting-safe 32-bit read (array slots can lie in unmapped guest pages while probing).
 bool SafeBE32(const uint8_t* p, uint32_t* out) {
+  if (!PageThere(p)) return false;
   return rex::glue::Guarded([&] { *out = BE32(p); });
 }
 
 // Copies a printable name of at most 23 characters. The entry can end at the end of its page, and
 // the game can free the page while it is read, so every byte is read inside the guard (checking
 // the first four and reading the rest unguarded crashed the game, most often in Spanish).
-size_t SafeName(const uint8_t* n, char (&out)[24]) {
+// The entry also has to carry the index it was found under: memory behind the table is full of things that look like a
+// one-letter name, and a wrong "A", "S" or "D" is a key that does nothing.
+size_t SafeName(const uint8_t* entry, uint32_t index, char (&out)[24]) {
+  uint32_t header = 0;
+  if (!SafeBE32(entry, &header) || header != index * 2) return 0;
+  const uint8_t* const n = entry + 8;
+  if (!PageThere(n)) return 0;
   size_t result = 0;
   const bool read = rex::glue::Guarded([&] {
     size_t len = 0;
@@ -185,6 +214,7 @@ void ForEachSlice(uint8_t* membase, F&& fn) {
 void ScanOnce(uint8_t* membase) {
   rex::glue::LowerThreadPriority();
   const ULONGLONG t0 = GetTickCount64();
+  FindPages(membase);
   const char* const kAnchors[] = {"XboxTypeS_A", "XboxTypeS_B", "XboxTypeS_X",  "XboxTypeS_Y",
                                   "XboxTypeS_Start", "XboxTypeS_Back", "XboxTypeS_LeftX"};
   std::unordered_set<std::string> anchor_set(std::begin(kAnchors), std::end(kAnchors));
@@ -279,9 +309,8 @@ void ScanOnce(uint8_t* membase) {
         continue;
       }
       misses = 0;
-      const uint8_t* n = membase + ent + 8;
       char text[24];
-      const size_t len = SafeName(n, text);
+      const size_t len = SafeName(membase + ent, idx, text);
       if (len == 0) continue;
       std::string name(text, len);
       if (want.count(name) && !got.count(name)) got[name] = idx;
@@ -344,9 +373,8 @@ void ScanOnce(uint8_t* membase) {
       for (uint32_t i = 0; i < kChunk; ++i) {
         uint32_t ent = 0;
         if (!SafeBE32(membase + base0 + i * 4, &ent) || ent < 0x00100000 || ent >= 0x90000000) continue;
-        const uint8_t* nm = membase + ent + 8;
         char text[24];
-        const size_t len = SafeName(nm, text);
+        const size_t len = SafeName(membase + ent, kv.first * kChunk + i, text);
         if (len == 0) continue;
         std::string name(text, len);
         if (want.count(name) && !got.count(name)) got[name] = kv.first * kChunk + i;
@@ -461,7 +489,14 @@ void HookKey(PPCContext& ctx, uint8_t* base) {
     // A pad press the keyboard produced (the virtual pad keeps menus working). When native keys are
     // driving gameplay the same action was already sent as a key, so this duplicate is dropped; it is
     // only ever seen here when the UI did not take it (menus consume it first). It is not real pad use.
-    if (GowjNativeKeysDriving() && g_swallow_buttons.count(idx) && now - GowjVirtualFaceMs() < 250) {
+    // A button that went down before the keys took over still has to come up, or the game holds it (and runs) forever.
+    const bool press = ctx.r6.u32 == 0;
+    const bool duplicate = press ? GowjNativeKeysDriving() && g_swallow_buttons.count(idx) && now - GowjVirtualFaceMs() < 250
+                                 : g_dropped.count(idx) != 0;
+    if (press && !duplicate) g_dropped.erase(idx);
+    if (duplicate) {
+      if (press) g_dropped.insert(idx);
+      else if (ctx.r6.u32 == 1) g_dropped.erase(idx);
       static int logged = 0;
       if (logged++ < 6) REXLOG_INFO("NATIVEINPUT dropped duplicate pad press from the virtual pad (name index {}, event {})", idx, ctx.r6.u32);
       ctx.r3.u64 = 0;
@@ -644,6 +679,8 @@ extern "C" bool GowjNativePreferKbm() {
 
 extern "C" bool GowjNativeKeysLive() { return GowjNativeKeysDriving() && GowjNativePreferKbm(); }
 
+extern "C" void GowjNativeNotePadActivity() { g_last_pad_ms.store(NowMs(), std::memory_order_relaxed); }
+
 extern "C" void GowjNativeNoteKbmActivity() {
   g_last_kbm_ms.store(NowMs(), std::memory_order_relaxed);
 }
@@ -667,6 +704,7 @@ void NativeInputStartNameScan(uint8_t* base) {
   if (g_started.exchange(true)) return;
   InitKeys();
   std::thread(ScanThread, base).detach();
+  StartButtonPrompts(base);
 }
 
 void NativeInputPump(PPCContext& ctx, uint8_t* base, uint32_t self) {
@@ -793,7 +831,10 @@ void NativeInputPump(PPCContext& ctx, uint8_t* base, uint32_t self) {
     Send(ctx, base, self, nm, 1);
     wheel += wheel > 0 ? -1 : 1;
   }
-  g_last_pump_ms.store(NowMs(), std::memory_order_relaxed);
+  {
+    const int64_t now_ms = NowMs(), gap = now_ms - g_last_pump_ms.exchange(now_ms, std::memory_order_relaxed);
+    if (gap > 400) REXLOG_INFO("NATIVEINPUT the game's own keys are in charge (again after {} ms)", std::min<int64_t>(gap, now_ms));
+  }
   {
     // Remember which device was used last so the menu prompts of the next launch match it (Auto prompts).
     static int64_t next_ms = 0;
@@ -801,13 +842,13 @@ void NativeInputPump(PPCContext& ctx, uint8_t* base, uint32_t self) {
     const int64_t t = NowMs();
     if (t >= next_ms) {
       next_ms = t + 3000;
-      const int pref = GowjNativePreferKbm() ? 1 : 0;
+      const int pref = GowjNativePreferKbm() ? 1 : PadIsPlayStation() ? 2 : 0;
       if (pref != last_written) {
         if (const std::filesystem::path base = rex::glue::LocalDataDir(); !base.empty()) {
           std::error_code ec;
           std::filesystem::create_directories(base / "user", ec);
           std::ofstream out(base / "user" / "last_device.txt", std::ios::trunc);
-          out << (pref ? "kbm" : "pad") << "\n";
+          out << (pref == 1 ? "kbm" : pref == 2 ? "playstation" : "pad") << "\n";
           last_written = pref;
         }
       }

@@ -11,6 +11,10 @@
 # ---------- Display ----------
 fullscreen = true
 
+# Shape of the picture. auto = that of your screen: 21:9 and 32:9 show more at the sides, 16:10 more above and
+# below. "16:9" = the console's, stretched to the screen.
+gowj_screen_shape = "auto"
+
 # What the game believes the display mode is. It only feeds the aspect ratio; the render size
 # is chosen by the quality tier below (or draw_resolution_scale_x / _y).
 video_mode_width = 1280
@@ -79,17 +83,16 @@ use_fuzzy_alpha_epsilon = true
 #   off   SMAA and FSR 1 instead
 gowj_upscaler = "auto"
 
-# FSR frame generation: one more picture between every two of the game's. Smoother to look at, but it does not
+# Frame generation: made-up pictures between every two of the game's. Smoother to look at, but it does not
 # respond faster. Works best from 60 frames per second up. Read at the start of the game.
+# It is FSR, one picture, on every card, unless this line is there too: 2, 3 or 4 = DLSS 2x (GeForce RTX 40), 3x or
+# 4x (RTX 50). A card that cannot do that many makes fewer, or uses FSR.
+#   gowj_frame_generation_dlss = 2
 gowj_frame_generation = false
 
 # Holds the game back until just before it is needed, so that a frame shows newer input: NVIDIA Reflex,
 # AMD Anti-Lag 2 or Intel XeLL, and the game's own limiter on every other card. off, on or boost.
 gowj_low_latency = "on"
-
-# Turns each finished picture to where you aim right before it is shown. off or on. With your own copy of
-# nvngx_latewarp.dll next to the game it is NVIDIA Reflex 2 Frame Warp, otherwise a built-in one for every card.
-gowj_frame_warp = "off"
 
 # HDR output, when Windows has HDR switched on for the screen. Highlights go up to what the screen can show,
 # the HUD and ordinary white stay at gowj_hdr_paper_white. gowj_hdr_peak = 0 asks the screen.
@@ -102,6 +105,9 @@ gowj_hdr_peak = 0.0
 gowj_neural = false
 gowj_neural_height = 1080
 gowj_neural_strength = 1.0
+# NVIDIA's three looks, 0, 1 or 2, and the model: 0 automatic, 1 the full one, 2 the faster one.
+gowj_neural_style = 0
+gowj_neural_preset = 0
 
 # Low level only: switch off the game's dynamic lights, shadows, decals, bloom, depth of field,
 # ambient occlusion and other post effects. Applied to a copy of your own game config in the
@@ -183,8 +189,8 @@ mnk_fps_meter = true
 # bind_weapon2 = "Four"
 # bind_scoreboard = "Slash"
 
-# Prompts in menus: auto (keyboard labels like [Enter] unless a gamepad is connected at
-# launch), keyboard, or controller.
+# Button prompts: auto (the device in use: keys, Xbox or PlayStation buttons; the menus change at the next
+# start), keyboard, controller (Xbox) or playstation.
 gowj_prompts = "auto"
 
 # Draw distance: auto = the quality level chooses (Low 50%, Medium 75%, High the game's own distance;

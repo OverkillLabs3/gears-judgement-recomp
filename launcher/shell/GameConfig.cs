@@ -38,6 +38,17 @@ public sealed class GameConfig
     }
 
     public string InRoot(string relative) => Path.Combine(Root, relative);
+
+    // "id=0,2": the setting has one of these options selected. Several conditions are separated by ";".
+    public bool Holds(string condition) => condition.Length == 0 || condition.Split(';').All(part =>
+    {
+        var sides = part.Split('=');
+        return sides[1].Split(',').Contains(AllSettings.Single(s => s.Id == sides[0]).Selected.ToString());
+    });
+    public bool Shown(Setting s) => Holds(s.Show);
+    public bool Locked(Setting s) => s.Needs.Length != 0 && !File.Exists(InRoot(s.Needs));
+    // The rows change with it.
+    public bool Decides(Setting s) => AllSettings.Any(o => (o.Show + ";" + o.Upscaled?.When).Split(';').Any(part => part.StartsWith(s.Id + "=")));
 }
 
 public sealed class GameFiles
@@ -94,6 +105,9 @@ public sealed class Setting
     public double Scale { get; set; } = 1;              // file value = shown value * Scale
     public string Format { get; set; } = "0.####";
     public string Unit { get; set; } = "";
+    public string Show { get; set; } = "";              // condition, see GameConfig.Holds: hidden while it does not hold
+    public string Needs { get; set; } = "";             // file next to the launcher: without it the row is locked
+    public Upscaled? Upscaled { get; set; }             // render resolution: how it reads while an upscaler starts from it
 
     [JsonIgnore] public int Selected { get; set; }      // choice, toggle
     [JsonIgnore] public double Value { get; set; }      // slider
@@ -150,8 +164,16 @@ public sealed class Setting
     }
 }
 
+public sealed class Upscaled
+{
+    public string When { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string Hint { get; set; } = "";
+}
+
 public sealed class Option
 {
+    public int Height { get; set; }                     // render resolution: lines the game draws
     public string Text { get; set; } = "";
     public Dictionary<string, string?> Set { get; set; } = [];   // null removes the key
     public Dictionary<string, int> Also { get; set; } = [];      // picking this option also picks these: setting id, option index

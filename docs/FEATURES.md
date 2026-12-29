@@ -9,9 +9,10 @@ controls it. Settings can be changed in the launcher, some of them in game with 
 - [In-game menu (Insert)](#in-game-menu-insert)
 - [Keyboard and mouse](#keyboard-and-mouse)
 - [Image quality: SMAA and FSR](#image-quality-smaa-and-fsr)
+- [Ultrawide and 16:10 screens](#ultrawide-and-1610-screens)
 - [Upscalers: DLSS, FSR, XeSS](#upscalers-dlss-fsr-xess)
 - [Frame generation](#frame-generation)
-- [Low latency and frame warp](#low-latency-and-frame-warp)
+- [Low latency](#low-latency)
 - [HDR](#hdr)
 - [Neural rendering (experimental)](#neural-rendering-experimental)
 - [Automatic quality](#automatic-quality)
@@ -75,7 +76,7 @@ the engine's own 62 fps cap then stays).
 ## In-game menu (Insert)
 
 **Insert** opens a menu with the settings that work without a restart: frame limit, upscaler, sharpness, film grain, HDR,
-low latency, frame warp, mouse sensitivity, inverted look, mute and the overlay at start. Use the mouse, or the arrow keys and Enter. **Insert** or
+low latency, mouse sensitivity, inverted look, mute and the overlay at start. Use the mouse, or the arrow keys and Enter. **Insert** or
 **Escape** closes it. The game gets no keyboard or mouse input while it is open. SMAA and FSR stay on behind it, so a
 change shows at once. It is saved to `config/gowj.toml`.
 
@@ -161,10 +162,11 @@ the new key or mouse button (wheel notches work too); right-click an action to a
 key names are listed in the Controls section of the config file. Escape always pauses.
 `mnk_native = false` goes back to the older virtual-gamepad scheme (`keybind_*` settings).
 
-**Menu prompts.** The button prompts in menus read `[Enter]`, `[Esc]` and so on instead of controller
-buttons (`gowj_prompts`: `auto` = keyboard names unless a controller is connected at launch,
-`keyboard`, `controller`). The small button pictures inside some in-game hints are game artwork and
-remain controller icons.
+**Button prompts.** `gowj_prompts` is `auto` (the device in use), `keyboard`, `controller` (Xbox) or `playstation`. The
+buttons painted into the game's icons, such as "hold X" next to a weapon on the ground, are redrawn while the game runs: as
+the keys you have bound, as PlayStation buttons, or as they were. They change as soon as you change the device. The texts in
+menus and loading tips are prepared at the start, for the device used last. A PlayStation controller that another program
+passes on as an Xbox controller is taken for one; choose `playstation` then.
 
 **Comfort.** `gowj_fov` sets the field of view of the everyday camera modes (the game uses 80;
 aiming keeps its own zoom). `gowj_no_camera_shake = true` removes the roadie-run camera shake.
@@ -188,11 +190,36 @@ a millisecond or less on a desktop card. It stays on behind the in-game menu, an
 This path is used when the upscaler below is off, and in menus. With an upscaler running SMAA is
 skipped, because the upscaler already smooths the edges, and the sharpening is weaker.
 
+## Ultrawide and 16:10 screens
+
+The game draws in the shape of your screen (*Picture shape* in the launcher, `gowj_screen_shape`). A wide screen keeps the
+height of the 16:9 view and shows more at both sides; a 16:10 one shows more above and
+below. The HUD stays undistorted, and the films and loading pictures keep 16:9 with black bars. On a wide screen the dimming of the pause menu ends where 16:9 does.
+
+| Screen | The game draws (x1, x2, x3) |
+|---|---|
+| 2560x1080, 5120x2160 | 1704x720, 3408x1440, 5112x2160 |
+| 3440x1440 | 1720x720, 3440x1440, 5160x2160 |
+| 3840x1600 | 1728x720, 3456x1440, 5184x2160 |
+| 5120x1440 (32:9) | 2560x720, 5120x1440, 7680x2160 |
+| 2560x1600 (16:10) | 1280x800, 2560x1600, 3840x2400 |
+
+Wider than 32:9 is not possible: the console's picture memory ends there. `gowj_screen_shape = "16:9"` brings the original
+picture back, stretched to the screen. Windows only.
+
 ## Upscalers: DLSS, FSR, XeSS
 
-The game draws at the *Render resolution* and the upscaler rebuilds the picture at the size of your screen from several
-frames. From 720p a 4K picture comes close to one drawn at 4K. Picked by name at a render resolution as
-large as the screen it is pure anti-aliasing (DLAA, FSR native).
+The game draws fewer pixels and the upscaler rebuilds the picture at the size of your screen from several frames. From
+720p a 4K picture comes close to one drawn at 4K. *Upscaling quality* in the launcher sets how much the game draws itself:
+
+| Screen | Native | Quality | Performance |
+|---|---|---|---|
+| 4K | 4K | 1440p | 720p |
+| 1440p | 1440p | | 720p |
+| 1080p | | 720p | |
+
+Only 720p, 1440p and 4K are on offer because the game draws cleanly at whole multiples of its own size. Native is pure
+anti-aliasing (DLAA, FSR native). It is the same setting as *Render resolution*, which takes its place when the upscaler is off.
 
 | `gowj_upscaler` | |
 |---|---|
@@ -209,12 +236,27 @@ finished picture untouched. Windows only.
 
 ## Frame generation
 
-`gowj_frame_generation = true` (*Frame generation* in the launcher) shows one more picture between every two of the game's
-with AMD FSR frame generation, which runs on every maker's cards. It doubles the pictures on screen, not the speed at which
-the game reacts, so it is best from 60 frames per second up. The HUD is kept out of it. Read at the start of the game.
-The frame warp is off while it runs. The F12 overlay counts the game's own frames.
+*Frame generation* in the launcher shows made-up pictures between those of the game. They make motion smoother, but the game
+does not react faster, so it is best from 60 frames per second up.
 
-## Low latency and frame warp
+Every picture is shown as far after the last one as the moments of the game they stand for lie apart, so a turn runs evenly even
+when the game's frames do not. There are never more pictures than the screen can show: at 80 frames per second from the game and
+240 Hz, *4x* makes two pictures for each frame instead of three.
+
+A picture has to wait for the frame after it: in 4K on an RTX 5070 Ti, with 60 to 70 frames per second from the game, it is shown
+65 to 86 ms after the moment it stands for. Every ten seconds the log gets a `FRAMEGEN` line with the pictures made and shown, how evenly, and how far behind the game.
+
+| Launcher | `gowj_frame_generation` | `gowj_frame_generation_dlss` | Cards |
+|---|---|---|---|
+| FSR (2x) | `true` | not set | all |
+| DLSS (2x) | `true` | `2` | GeForce RTX 40 and newer |
+| DLSS (3x), (4x) | `true` | `3`, `4` | GeForce RTX 50 |
+
+A card that cannot make that many pictures makes fewer; one without DLSS frame generation uses FSR. Read at the start of the
+game; between the DLSS steps you can switch in the in-game menu. The F12 overlay shows
+the pictures on the screen, and next to it how many of them come from the game.
+
+## Low latency
 
 `gowj_low_latency` (`off`, `on`, `boost`; default `on`) holds the game back until just before a frame is needed, so that
 it reads the newest input: with **NVIDIA Reflex**, **AMD Anti-Lag 2** or **Intel XeLL**, and with the game's own limiter
@@ -224,10 +266,6 @@ on every other card. Measured from a stick movement to the finished picture on a
 |---|---|---|
 | 60 | 44 ms | 13.5 ms |
 | 120 | 22 ms | 13.5 ms |
-
-`gowj_frame_warp = "on"` turns each finished picture to where you aim right before it is shown. A built-in version runs on
-every card. With your own copy of `nvngx_latewarp.dll` next to the game it is **NVIDIA Reflex 2 Frame Warp**; that file
-is not part of this project. Your weapon and character stay where they are, the world moves.
 
 ## HDR
 
@@ -253,7 +291,18 @@ NVIDIA's DLSS 5 model relights the finished picture: deeper contact shadows, mor
 | 1080 (default) | 114 fps |
 | 1440 | 96 fps |
 
-`gowj_neural_strength` (0 to 2) sets how much of it you see, `gowj_neural_compare = true` shows it on the right half only.
+That is with the model *Automatic* picks, the optimized one. The original model changes the picture more and costs more: 99 fps where the
+optimized one reaches 128.
+
+All of it is in the launcher and in the in-game menu once neural rendering is on:
+
+| Setting | Values | |
+|---|---|---|
+| `gowj_neural_style` | `0`, `1`, `2` | NVIDIA's three looks, *Style 1* to *Style 3* |
+| `gowj_neural_preset` | `0`, `1`, `2` | the model: automatic, original, optimized |
+| `gowj_neural_strength` | `0` to `2` | how much of it you see; `1` is NVIDIA's setting |
+| `gowj_neural_height` | `360` to `2160` | lines the model works on |
+| `gowj_neural_compare` | `true` | shows it on the right half only (settings file) |
 
 ## Low level: lighter game settings
 
@@ -342,11 +391,22 @@ game may have them). Takes effect on the next start.
 The graphics card has to compile a pipeline for every combination of shaders and states the game
 uses, and each can take a few hundred milliseconds, which shows up as a freeze the first time you see something new.
 
-This project keeps a **pipeline library** on disk. The first time a pipeline is needed it is
-compiled and stored; every later time (including after restarting the game) it is loaded in about a
-millisecond. So an area stutters at most once. The files are in
+So they are compiled **before the game starts**, as modern games do it. This program has a list of the shaders and
+states that were met on a tour through every chapter of both campaigns. At the first start it reads
+the shaders from your own game files (a few seconds) and compiles them with all processor cores, in the order of the
+campaign. A window shows how far it is. Press **Esc** or click it to play at once: the rest is then compiled while you
+play, and whatever is on screen comes first. The list holds hashes and states, no code of the game. It is
+used with the Fast renderer. `GOWJ_PRELOAD=0` turns it off.
+
+Something the list does not have is compiled in the background: the game does not stop, the object appears a moment later.
+
+On a Ryzen 7 5800X3D the first start takes about two minutes, on a processor with fewer cores accordingly longer.
+
+All results are kept in a **pipeline library** on disk. Later starts do not wait: what a picture needs is loaded first, the
+rest behind it. Loaded they take about 1.5 GB of memory, so a PC with less than 16 GB only loads what the current area
+needs. The files are in
 `%LOCALAPPDATA%\GearsOfWarJudgmentPC\cache` (a pipeline library of a few hundred MB plus the runtime's shader
-store). They are safe to delete; they are rebuilt as you play. They are specific to your GPU and driver,
+store). They are safe to delete; they are rebuilt at the next start. They are specific to your GPU and driver,
 so a driver update starts them over. `GOWJ_PSOLIB=0` turns the pipeline library off.
 
 ## Cleaner picture
@@ -396,6 +456,7 @@ Environment variables (set before starting the program):
 | `GOWJ_FPS=0` | Remove the FPS counter. |
 | `GOWJ_FPSUNLOCK=0` | Do not raise the engine's own 62 fps cap. |
 | `GOWJ_PSOLIB=0` | Turn the pipeline library off. |
+| `GOWJ_PRELOAD=0` | Do not prepare the shaders of the whole game at the first start. |
 | `GOWJ_QUALITY=low\|medium\|high` | Force a quality level for this run. |
 
 Any setting can also be given on the command line as `--setting=value`, which overrides the config

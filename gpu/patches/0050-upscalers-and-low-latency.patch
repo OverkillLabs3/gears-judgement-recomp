@@ -11,6 +11,55 @@ index 9ee6795..d6bee49 100644
  
    // Whether the latest shared memory and EDRAM buffer binding contains the
    // shared memory UAV rather than the SRV.
+diff --git a/include/rex/graphics/d3d12/pipeline_cache.h b/include/rex/graphics/d3d12/pipeline_cache.h
+index 7a9d6a2..c98c844 100644
+--- a/include/rex/graphics/d3d12/pipeline_cache.h
++++ b/include/rex/graphics/d3d12/pipeline_cache.h
+@@ -350,11 +350,18 @@ class PipelineCache {
+     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
+     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
+     uint8_t priority = 0;
++    uint32_t order = UINT32_MAX;       // among those from the storage: the order they are met in play
++    std::atomic<bool> prefetch{false};  // a neighbour in that order was needed
++    std::atomic<bool> urgent{false};   // asked for by a draw while it was still waiting
++    std::atomic<bool> claimed{false};  // a thread has taken it
+   };
+   struct PipelineCreationPriorityComparator {
+     bool operator()(const Pipeline* a, const Pipeline* b) const {
+       uint8_t priority_a = a ? a->priority : 0;
+       uint8_t priority_b = b ? b->priority : 0;
++      if (priority_a == priority_b) {
++        return (a ? a->order : 0) > (b ? b->order : 0);
++      }
+       return priority_a < priority_b;
+     }
+   };
+@@ -396,13 +403,24 @@ class PipelineCache {
+ 
+   // Pipeline creation threads.
+   void CreationThread(size_t thread_index);
+-  void CreateQueuedPipelinesOnProcessorThread();
++  void CreateQueuedPipelinesOnProcessorThread(const std::atomic<bool>* stop = nullptr);
+   std::mutex creation_request_lock_;
+   std::condition_variable creation_request_cond_;
+   // Protected with creation_request_lock_, notify_one creation_request_cond_
+   // when set.
+   std::priority_queue<Pipeline*, std::vector<Pipeline*>, PipelineCreationPriorityComparator>
+       creation_queue_;
++  // Those a draw is waiting for, before all others. Protected with creation_request_lock_.
++  std::deque<Pipeline*> creation_urgent_queue_;
++  bool IsCreationQueueEmpty() const { return creation_queue_.empty() && creation_urgent_queue_.empty(); }
++  // The next one nobody has taken yet, or null. Call with creation_request_lock_ held.
++  Pipeline* TakeFromCreationQueue();
++  // All pipelines of the game take 1.5 GB. With little memory they are compiled ahead, but only kept in the exe's library
++  // on disk, and loaded when a draw needs them or one that is met at about the same time.
++  bool economical_ = false;
++  std::vector<Pipeline*> stored_pipelines_;  // by Pipeline::order
++  void RequestStoredPipeline(Pipeline* pipeline);
++  void KeepPipeline(Pipeline* pipeline, ID3D12PipelineState* state);
+   // Number of threads that are currently creating a pipeline - incremented when
+   // a pipeline is dequeued (the completion event can't be triggered before this
+   // is zero). Protected with creation_request_lock_.
 diff --git a/include/rex/graphics/d3d12/texture_cache.h b/include/rex/graphics/d3d12/texture_cache.h
 index 8108d49..8354845 100644
 --- a/include/rex/graphics/d3d12/texture_cache.h
@@ -48,22 +97,23 @@ index 83d09f7..00ee077 100644
    // The callback must use the main direct queue of the provider.
    class D3D12GuestOutputRefreshContext final : public GuestOutputRefreshContext {
 diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
-index 32999ff..333751d 100644
+index 32999ff..31fc362 100644
 --- a/src/graphics/CMakeLists.txt
 +++ b/src/graphics/CMakeLists.txt
-@@ -85,6 +85,11 @@ if(REXGLUE_USE_D3D12)
+@@ -85,6 +85,12 @@ if(REXGLUE_USE_D3D12)
          d3d12/gowj_temporal.cpp
          d3d12/gowj_dlss.cpp
          d3d12/gowj_upscale.cpp
 +        d3d12/gowj_motion.cpp
 +        d3d12/gowj_warp.cpp
 +        d3d12/gowj_framegen.cpp
++        d3d12/gowj_dlssg.cpp
 +        d3d12/gowj_neural.cpp
 +        d3d12/gowj_xess.cpp
          d3d12/gowj_fsr.cpp
      )
  endif()
-@@ -152,13 +157,23 @@ endif()
+@@ -152,13 +158,23 @@ endif()
  set(GOWJ_FFX_SDK "${REXGLUE_ROOT}/../ffx-sdk/Kits/FidelityFX" CACHE PATH "AMD FidelityFX SDK Kits/FidelityFX folder")
  if(WIN32 AND EXISTS "${GOWJ_FFX_SDK}/api/include/ffx_api.h")
      target_include_directories(rexgpu-xenos PRIVATE "${GOWJ_FFX_SDK}/api/include"
@@ -89,7 +139,7 @@ index 32999ff..333751d 100644
  # repository checked out next to this tree. Nothing from NVIDIA ends up in the source tree.
  set(GOWJ_DLSS_SDK "${REXGLUE_ROOT}/../dlss-sdk" CACHE PATH "NVIDIA DLSS SDK folder")
 diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
-index 7bef20d..fa24f61 100644
+index 7bef20d..e1eb38c 100644
 --- a/src/graphics/d3d12/command_processor.cpp
 +++ b/src/graphics/d3d12/command_processor.cpp
 @@ -20,6 +20,7 @@
@@ -150,7 +200,34 @@ index 7bef20d..fa24f61 100644
      }
    }
  
-@@ -2668,27 +2685,27 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2478,7 +2495,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+ 
+   if (pixel_shader) {
+     gowj::NoteSceneDraw(
+-        reinterpret_cast<const float*>(&regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X]),
++        regs, reinterpret_cast<const float*>(&regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X]),
+         uint32_t(regs.Get<reg::RB_COLOR_INFO>().color_format), index_count);
+   }
+ #ifdef GOWJ_DEV_TOOLS
+@@ -2605,6 +2622,17 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     if (active_occlusion_query_.valid) {
+       active_occlusion_query_.async_pipeline_skipped = true;
+     }
++#ifdef GOWJ_DEV_TOOLS
++    // How much was missing from the picture because it was still being compiled.
++    static uint32_t skipped = 0;
++    static auto since = std::chrono::steady_clock::now();
++    ++skipped;
++    if (const auto now = std::chrono::steady_clock::now(); now - since > std::chrono::seconds(1)) {
++      REXGPU_WARN("NOTREADY {} draws", skipped);
++      skipped = 0;
++      since = now;
++    }
++#endif
+     return true;
+   }
+ 
+@@ -2668,27 +2696,26 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    // Update viewport, scissor, blend factor and stencil reference.
    UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control);
  
@@ -179,8 +256,7 @@ index 7bef20d..fa24f61 100644
 +  // so the screen positions the shaders compute themselves (soft particles, projected shadows) move with it.
 +  {
 +    const bool jitter = gowj::ShouldJitter(
-+        vertex_shader->constant_register_map().float_bitmap[0],
-+        regs.Get<reg::RB_SURFACE_INFO>().surface_pitch,
++        regs, vertex_shader->constant_register_map().float_bitmap[0],
 +        reinterpret_cast<const float*>(&regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X]));
 +    gowj::State().draw_jittered = jitter;
 +    if (jitter != gowj_jitter_draw_) {
@@ -199,7 +275,7 @@ index 7bef20d..fa24f61 100644
    }
  
    // Update system constants before uploading them.
-@@ -2696,7 +2713,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2696,7 +2723,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    UpdateSystemConstantValues(memexport_used, primitive_polygonal,
                               primitive_processing_result.line_loop_closing_index,
                               primitive_processing_result.host_shader_index_endian,
@@ -208,7 +284,7 @@ index 7bef20d..fa24f61 100644
                               normalized_color_mask);
  
    // Update constant buffers, descriptors and root parameters.
-@@ -2932,6 +2949,41 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2932,6 +2959,41 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      }
    }
  
@@ -250,7 +326,7 @@ index 7bef20d..fa24f61 100644
    if (memexport_used) {
      // Make sure this memexporting draw is ordered with other work using shared
      // memory as a UAV.
-@@ -4502,6 +4554,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+@@ -4502,6 +4564,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
            scratch += 4 * sizeof(float);
          }
        }
@@ -260,7 +336,7 @@ index 7bef20d..fa24f61 100644
        auto& cache = uploaded_float_constants_vertex_;
        float_vertex_cached = cache.frame == frame_current_ && cache.size == float_vertex_size &&
                              std::memcmp(cache.bytes, float_constant_scratch_, float_vertex_size) == 0;
-@@ -4565,6 +4620,11 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+@@ -4565,6 +4630,11 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
            scratch += 4 * sizeof(float);
          }
        }
@@ -272,6 +348,286 @@ index 7bef20d..fa24f61 100644
        auto& cache = uploaded_float_constants_pixel_;
        float_pixel_cached = cache.frame == frame_current_ && cache.size == float_pixel_size &&
                             std::memcmp(cache.bytes, float_constant_scratch_, float_pixel_size) == 0;
+diff --git a/src/graphics/d3d12/pipeline_cache.cpp b/src/graphics/d3d12/pipeline_cache.cpp
+index eb23716..28e4ec0 100644
+--- a/src/graphics/d3d12/pipeline_cache.cpp
++++ b/src/graphics/d3d12/pipeline_cache.cpp
+@@ -145,6 +145,12 @@ bool PipelineCache::Initialize() {
+     }
+   }
+ 
++  MEMORYSTATUSEX memory{sizeof(memory)};
++  economical_ = GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys < (15ull << 30);
++#ifdef GOWJ_DEV_TOOLS
++  if (const char* force = std::getenv("GOWJ_ECONOMICAL")) economical_ = *force == '1';
++#endif
++  REXGPU_INFO("Pipelines: {}", economical_ ? "little memory, loaded when needed" : "all kept in memory");
+   uint32_t logical_processor_count = rex::thread::logical_processor_count();
+   if (!logical_processor_count) {
+     // Pick some reasonable amount if couldn't determine the number of cores.
+@@ -206,6 +212,7 @@ void PipelineCache::Shutdown() {
+     delete it.second;
+   }
+   pipelines_.clear();
++  stored_pipelines_.clear();
+   COUNT_profile_set("gpu/pipeline_cache/pipelines", 0);
+ 
+   // Destroy all shaders.
+@@ -227,8 +234,32 @@ void PipelineCache::Shutdown() {
+   ui::d3d12::util::ReleaseAndNull(dxbc_converter_);
+ }
+ 
++// For the game executable, which shows how far the first start after an update has come. 0 = nothing to wait for.
++static std::atomic<uint32_t> g_pipelines_total{0};
++static std::atomic<bool> g_pipelines_skip{false};
++extern "C" __declspec(dllexport) uint32_t gowj_pipelines_total() { return g_pipelines_total.load(); }
++// The player wants to start: what is left is compiled during play.
++extern "C" __declspec(dllexport) void gowj_pipelines_skip() { g_pipelines_skip.store(true); }
++// Of those from the storage, how many have not had their turn yet. More than a billion before the first picture.
++static constexpr int32_t kPipelinesNotStarted = 1 << 30;
++static std::atomic<int32_t> g_pipelines_left{kPipelinesNotStarted};
++extern "C" __declspec(dllexport) int32_t gowj_pipelines_left() { return g_pipelines_left.load(); }
++// All of them are in the library on disk already.
++static std::atomic<bool> g_pipelines_on_disk{false};
++extern "C" __declspec(dllexport) void gowj_pipelines_on_disk() {
++  g_pipelines_on_disk.store(true);
++  g_pipelines_skip.store(true);
++}
++
+ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root,
+                                             uint32_t title_id, bool blocking) {
++  struct Started {
++    ~Started() {
++      if (g_pipelines_left.load() >= kPipelinesNotStarted) {
++        g_pipelines_left -= kPipelinesNotStarted;
++      }
++    }
++  } started;
+   ShutdownShaderStorage();
+ 
+   auto shader_storage_root = cache_root / "shaders";
+@@ -541,7 +572,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+     size_t creation_thread_needed_count =
+         std::max(std::min(pipeline_stored_descriptions.size(), logical_processor_count) - size_t(1),
+                  creation_thread_original_count);
+-    while (creation_threads_.size() < creation_thread_original_count) {
++    while (creation_threads_.size() < creation_thread_needed_count) {
+       size_t creation_thread_index = creation_threads_.size();
+       std::unique_ptr<rex::thread::Thread> creation_thread = rex::thread::Thread::Create(
+           {}, [this, creation_thread_index]() { CreationThread(creation_thread_index); });
+@@ -627,22 +658,10 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+                   sizeof(pipeline_runtime_description));
+       new_pipeline->root_signature.store(pipeline_runtime_description.root_signature,
+                                          std::memory_order_release);
+-      uint32_t bound_rts = 0;
+-      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+-        if (pipeline_runtime_description.description.render_targets[i].used) {
+-          bound_rts |= uint32_t(1) << i;
+-        }
+-      }
+-      uint32_t shader_writes_color_targets =
+-          pipeline_runtime_description.pixel_shader
+-              ? pipeline_runtime_description.pixel_shader->shader().writes_color_targets()
+-              : 0;
+-      bool shader_writes_depth =
+-          pipeline_runtime_description.pixel_shader
+-              ? pipeline_runtime_description.pixel_shader->shader().writes_depth()
+-              : pipeline_runtime_description.description.depth_write != 0;
+-      new_pipeline->priority = pipeline_util::CalculatePipelinePriority(
+-          bound_rts, shader_writes_color_targets, shader_writes_depth);
++      // Behind everything a draw asks for, in the order of the file.
++      new_pipeline->priority = 0;
++      new_pipeline->order = uint32_t(stored_pipelines_.size());
++      stored_pipelines_.push_back(new_pipeline);
+       pipelines_.emplace(pipeline_stored_description.description_hash, new_pipeline);
+       COUNT_profile_set("gpu/pipeline_cache/pipelines", pipelines_.size());
+       if (!creation_threads_.empty()) {
+@@ -650,6 +669,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+         {
+           std::lock_guard<std::mutex> lock(creation_request_lock_);
+           creation_queue_.push(new_pipeline);
++          ++g_pipelines_left;
+         }
+         creation_request_cond_.notify_one();
+       } else {
+@@ -659,8 +679,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+       ++pipelines_created;
+     }
+ 
++    g_pipelines_total.store(uint32_t(pipelines_created));
+     if (!creation_threads_.empty()) {
+-      CreateQueuedPipelinesOnProcessorThread();
++      CreateQueuedPipelinesOnProcessorThread(&g_pipelines_skip);
+       if (creation_threads_.size() > creation_thread_original_count) {
+         {
+           std::lock_guard<std::mutex> lock(creation_request_lock_);
+@@ -681,7 +702,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+           // If the invocation is blocking, all the shader storage
+           // initialization is expected to be done before proceeding, to avoid
+           // latency in the command processor after the invocation.
+-          await_creation_completion_event = blocking && creation_threads_busy_ != 0;
++          await_creation_completion_event = blocking && creation_threads_busy_ != 0 && !g_pipelines_skip.load();
+           if (await_creation_completion_event) {
+             creation_completion_event_->Reset();
+             creation_completion_set_event_ = true;
+@@ -694,6 +715,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+       }
+     }
+ 
++    g_pipelines_total.store(0);
+     REXGPU_INFO(
+         "Created {} graphics pipelines (not including reading the "
+         "descriptions) from the storage in {} milliseconds",
+@@ -809,7 +831,7 @@ bool PipelineCache::IsCreatingPipelines() {
+     return false;
+   }
+   std::lock_guard<std::mutex> lock(creation_request_lock_);
+-  return !creation_queue_.empty() || creation_threads_busy_ != 0;
++  return !IsCreationQueueEmpty() || creation_threads_busy_ != 0;
+ }
+ 
+ D3D12Shader* PipelineCache::LoadShader(xenos::ShaderType shader_type, const uint32_t* host_address,
+@@ -1044,6 +1066,10 @@ bool PipelineCache::ConfigurePipeline(
+     Pipeline* found_pipeline = it->second;
+     if (!std::memcmp(&found_pipeline->description.description, &description, sizeof(description))) {
+       PROFILE_PIPELINE_CACHE_HIT();
++      if (!found_pipeline->urgent && !found_pipeline->state.load(std::memory_order_acquire) && !found_pipeline->claimed.load()) {
++        // One from the storage that has not had its turn yet.
++        RequestStoredPipeline(found_pipeline);
++      }
+       current_pipeline_ = found_pipeline;
+       *pipeline_handle_out = found_pipeline;
+       *root_signature_out = found_pipeline->root_signature.load(std::memory_order_acquire);
+@@ -3243,7 +3269,17 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
+   return true;
+ }
+ 
++void PipelineCache::KeepPipeline(Pipeline* pipeline, ID3D12PipelineState* state) {
++  if (economical_ && state && pipeline->order != UINT32_MAX && !pipeline->urgent.load() && !pipeline->prefetch.load()) {
++    state->Release();
++    pipeline->claimed = false;
++    return;
++  }
++  pipeline->state.store(state, std::memory_order_release);
++}
++
+ void PipelineCache::CreationThread(size_t thread_index) {
++  bool in_background = false;
+   while (true) {
+     Pipeline* pipeline_to_create = nullptr;
+ 
+@@ -3251,7 +3287,7 @@ void PipelineCache::CreationThread(size_t thread_index) {
+     // pipeline if there is any.
+     {
+       std::unique_lock<std::mutex> lock(creation_request_lock_);
+-      if (thread_index >= creation_threads_shutdown_from_ || creation_queue_.empty()) {
++      if (thread_index >= creation_threads_shutdown_from_ || !(pipeline_to_create = TakeFromCreationQueue())) {
+         if (creation_completion_set_event_ && creation_threads_busy_ == 0) {
+           // Last pipeline in the queue created - signal the event if requested.
+           creation_completion_set_event_ = false;
+@@ -3267,17 +3303,21 @@ void PipelineCache::CreationThread(size_t thread_index) {
+       // until the pipeline is created - other threads must be able to dequeue
+       // requests, but can't set the completion event until the pipelines are
+       // fully created (rather than just started creating).
+-      pipeline_to_create = creation_queue_.top();
+-      creation_queue_.pop();
+       ++creation_threads_busy_;
+     }
+ 
++    // What no draw is waiting for must not take processor time from the game.
++    const bool background = g_pipelines_skip.load() && !pipeline_to_create->priority && !pipeline_to_create->urgent.load();
++    if (background != in_background) {
++      in_background = background;
++      rex::thread::Thread::GetCurrentThread()->set_priority(background ? rex::thread::ThreadPriority::kLowest : rex::thread::ThreadPriority::kNormal);
++    }
++
+     PipelineRuntimeDescription runtime_description;
+     if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
+       pipeline_to_create->state.store(nullptr, std::memory_order_release);
+     } else {
+-      pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
+-                                      std::memory_order_release);
++      KeepPipeline(pipeline_to_create, CreateD3D12Pipeline(runtime_description));
+     }
+ 
+     // Pipeline created - the thread is not busy anymore, safe to set the
+@@ -3290,25 +3330,67 @@ void PipelineCache::CreationThread(size_t thread_index) {
+   }
+ }
+ 
+-void PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
++void PipelineCache::RequestStoredPipeline(Pipeline* pipeline) {
++  constexpr uint32_t kNeighbours = 48;
++  pipeline->urgent = true;
++  {
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    creation_urgent_queue_.push_back(pipeline);
++    if (economical_ && pipeline->order < stored_pipelines_.size()) {
++      const uint32_t end = std::min(pipeline->order + kNeighbours, uint32_t(stored_pipelines_.size()));
++      for (uint32_t i = pipeline->order - std::min(pipeline->order, kNeighbours); i < end; ++i) {
++        Pipeline* neighbour = stored_pipelines_[i];
++        if (!neighbour->prefetch.load() && !neighbour->urgent.load() && !neighbour->state.load(std::memory_order_acquire)) {
++          neighbour->prefetch = true;
++          creation_queue_.push(neighbour);
++          ++g_pipelines_left;
++        }
++      }
++    }
++  }
++  creation_request_cond_.notify_all();
++}
++
++PipelineCache::Pipeline* PipelineCache::TakeFromCreationQueue() {
++  while (!IsCreationQueueEmpty()) {
++    Pipeline* pipeline;
++    if (!creation_urgent_queue_.empty()) {
++      pipeline = creation_urgent_queue_.front();
++      creation_urgent_queue_.pop_front();
++    } else {
++      pipeline = creation_queue_.top();
++      creation_queue_.pop();
++      if (pipeline->order != UINT32_MAX) {
++        --g_pipelines_left;
++      }
++      if (economical_ && g_pipelines_on_disk.load() && pipeline->order != UINT32_MAX && !pipeline->prefetch.load()) {
++        continue;
++      }
++    }
++    if (!pipeline->claimed.exchange(true)) {
++      return pipeline;
++    }
++  }
++  return nullptr;
++}
++
++void PipelineCache::CreateQueuedPipelinesOnProcessorThread(const std::atomic<bool>* stop) {
+   assert_false(creation_threads_.empty());
+-  while (true) {
++  while (!stop || !stop->load()) {
+     Pipeline* pipeline_to_create;
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+-      if (creation_queue_.empty()) {
+-        break;
+-      }
+-      pipeline_to_create = creation_queue_.top();
+-      creation_queue_.pop();
++      pipeline_to_create = TakeFromCreationQueue();
++    }
++    if (!pipeline_to_create) {
++      break;
+     }
+     PipelineRuntimeDescription runtime_description;
+     if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
+       pipeline_to_create->state.store(nullptr, std::memory_order_release);
+       continue;
+     }
+-    pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
+-                                    std::memory_order_release);
++    KeepPipeline(pipeline_to_create, CreateD3D12Pipeline(runtime_description));
+   }
+ }
+ 
 diff --git a/src/graphics/d3d12/render_target_cache.cpp b/src/graphics/d3d12/render_target_cache.cpp
 index c1fe2ab..15ec724 100644
 --- a/src/graphics/d3d12/render_target_cache.cpp

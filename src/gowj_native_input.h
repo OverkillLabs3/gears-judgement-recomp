@@ -17,6 +17,7 @@ void NativeInputPump(struct ::PPCContext& ctx, uint8_t* base, uint32_t player_in
 
 }  // namespace rex::glue
 
+extern "C" void GowjNativeNotePadActivity();     // a real controller was used
 extern "C" bool GowjNativeKeysDriving();        // the pump ran within 400 ms (native bindings drive gameplay)
 extern "C" bool GowjNativePreferKbm();          // keyboard/mouse was the last-used device
 extern "C" bool GowjNativeKeysLive();

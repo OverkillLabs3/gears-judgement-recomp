@@ -59,15 +59,16 @@ that work at once.
 | **In-game menu** | **Insert** opens it: frame limit, upscaler, sharpness, film grain, HDR, low latency, mouse, sound. A change shows at once and is saved. |
 | **Performance overlay** | **F12** shows frame rate and frame time; pressed again it adds 1% and 0.1% lows and a frame time graph. |
 | **Up to 4K** | The game can draw at 720p (original), 1440p or 4K, with correct colours at each. |
+| **Ultrawide** | 21:9, 32:9 and 16:10 screens are filled with more of the world, not a stretched or cropped picture. The HUD keeps its shape. |
 | **DLSS, FSR 4 / 3.1, XeSS** | Rebuilds a 1440p or 4K picture from 720p. *Auto* takes the best one for your card. |
-| **Frame generation** | AMD FSR frame generation, on every card. |
-| **Reflex, Anti-Lag 2, XeLL** | 13.5 ms from input to finished picture instead of 44 ms at 60 FPS. Optional frame warp on every card, or Reflex 2 with your own NVIDIA file. |
+| **Frame generation** | DLSS 2x, 3x and 4x on GeForce RTX, FSR on every card, timed to the game's own motion and the refresh rate. |
+| **Reflex, Anti-Lag 2, XeLL** | 13.5 ms from input to finished picture instead of 44 ms at 60 FPS. |
 | **HDR** | Fire, sparks and lamps use the brightness of an HDR screen. |
 | **Neural rendering** | Experimental DLSS 5, with your own NVIDIA file. |
 | **SMAA + FSR 1** | For integrated graphics, or when the upscaler is off. |
 | **Lighter Low level** | Only on the **Low** quality level, the engine's heaviest effects (dynamic lights and shadows, decals, bloom, depth of field, ambient occlusion and similar) are turned off to help weak graphics cards and handhelds. Medium and High are never touched, and the game folder is not modified. It can be switched off in the launcher. |
 | **Automatic quality** | Low / Medium / High chosen from your GPU, lowered for the next launch if 60 fps is not held. |
-| **Shader and pipeline cache** | Compiled graphics pipelines are remembered on disk, so each area stutters only the first time. |
+| **Shaders compiled ahead** | The first start compiles the shaders of the whole game and shows its progress, so they do not stutter in play. You can start playing at once and let it finish in the background. |
 | **Cleaner image** | Film grain, motion blur and the game's own FXAA are off by default; community resolution-scaling fix applied. |
 | **Saves** | Checkpoint saving and loading across restarts works. |
 
@@ -110,10 +111,9 @@ action you give it.
 **In menus** the game has no cursor, so the mouse drives the selection: scroll the **wheel** to move
 up and down, **move the mouse** to step in that direction, **left click** to accept and **right
 click** to go back. **Enter** accepts, **Backspace** goes back and **Escape** is Start. The button
-prompts in menus show keyboard names such as `[Enter]` and `[Esc]` unless a controller is
-connected when the game starts (setting `gowj_prompts`: auto, keyboard or controller). The small
-button pictures in some in-game hints are part of the game's artwork and still show controller
-buttons.
+prompts follow the device you use: your own keys, Xbox buttons, or PlayStation buttons with a DualShock or
+DualSense. The pictures in the game change at once, the menus at the next start (setting `gowj_prompts`: auto,
+keyboard, controller or playstation).
 
 ## Known issues
 
@@ -124,17 +124,15 @@ buttons.
 - **For an unlocked frame rate, set Frame limit to Unlocked in the launcher or the menu.** F8 in game
   does not turn off vsync, so it may stay at half your monitor's refresh rate.
 - **Unlocked can stutter or tear** without a G-Sync or FreeSync monitor. Use the 60 fps limit if so.
-- **Short freezes the first time you enter an area.** Graphics pipelines are compiled on first use
-  (a fraction of a second, occasionally a little more). They are saved, so the same area is
-  smooth afterwards. The cache lives in `%LOCALAPPDATA%\GearsOfWarJudgmentPC\cache` and can be
-  several hundred MB.
+- **The first start takes longer**, because the shaders of the whole game are compiled then: about two minutes on a
+  Ryzen 7 5800X3D, longer with fewer cores. You can play at once if you like. It happens again after a driver update. The cache lives in `%LOCALAPPDATA%\GearsOfWarJudgmentPC\cache` and can be several hundred MB.
 - **Small hitches in busy scenes**, about one frame in 200.
 - **Single-player campaign only.** Multiplayer and Xbox Live features are not available.
 - **Menus have no mouse cursor.** The game was not designed for one; the mouse moves the selection.
 - Thin, distant geometry (antennas, wires) can shimmer, because there is no temporal anti-aliasing.
 - The game renders at 720p by default. 1440p and 4K need a fast graphics card. *Renderer: Fast* roughly halves their cost. Unlocked, one scene of the first mission ran at 114 fps in 720p, 96 in 1440p and 71 in 4K with it (RTX 5070 Ti).
 - FSR 4, Anti-Lag 2, XeLL and XeSS on Intel cards are built in but were never run on such a card; the development PC has an RTX 5070 Ti.
-- Upscalers, frame generation, HDR, low latency and the frame warp are Windows only.
+- Upscalers, frame generation, HDR and low latency are Windows only.
 - Windows only.
 
 ## Building from source

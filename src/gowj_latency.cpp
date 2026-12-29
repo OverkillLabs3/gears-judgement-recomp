@@ -24,8 +24,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <cmath>
 #include <cstring>
 #include <mutex>
+#include <vector>
 #include <string>
 
 #include "../third_party/antilag2/ffx_antilag2_dx12.h"
@@ -58,12 +61,24 @@ struct NvMarker {
   uint64_t reserved0;
   uint8_t reserved[56];
 };
+struct NvAsyncMarker {
+  uint32_t version;
+  uint64_t frame;
+  uint32_t type;
+  uint64_t present;
+  uint32_t internal;
+  uint8_t reserved[55];
+};
 template <typename T>
 constexpr uint32_t NvVersion(uint32_t v) { return uint32_t(sizeof(T)) | v << 16; }
 using NvQuery = void*(__cdecl*)(uint32_t);
 using NvInit = int(__cdecl*)();
 using NvSetSleepMode = int(__cdecl*)(IUnknown*, NvSleepMode*);
 using NvSleep = int(__cdecl*)(IUnknown*);
+using NvSetAsyncMarker = int(__cdecl*)(ID3D12CommandQueue*, NvAsyncMarker*);
+using NvNotifyQueue = int(__cdecl*)(ID3D12CommandQueue*, int);
+NvSetAsyncMarker g_nv_async = nullptr;
+NvNotifyQueue g_nv_queue = nullptr;
 using NvSetMarker = int(__cdecl*)(IUnknown*, NvMarker*);
 NvSetSleepMode g_nv_mode = nullptr;
 NvSleep g_nv_sleep = nullptr;
@@ -91,9 +106,9 @@ enum Backend { kNone, kReflex, kAntiLag, kXell, kPlain };
 std::atomic<int> g_backend{kNone};
 std::atomic<ID3D12Device*> g_device{nullptr};
 std::atomic<uint32_t> g_game_thread{0};
-std::atomic<uint64_t> g_looked_us{0};  // when the game last ran its look code, once in every frame
 std::atomic<uint64_t> g_started{0};   // frames the game began (input read)
 std::atomic<uint64_t> g_done{0};      // frames the graphics thread finished
+std::atomic<bool> g_known{false};     // the camera has shown the offset, no more guessing
 std::atomic<int64_t> g_offset{0};     // done + offset = number of the frame that was finished
 std::atomic<uint64_t> g_shown{0};     // number of the newest finished frame
 std::atomic<uint64_t> g_present{0};   // the one between the two present marks
@@ -157,6 +172,8 @@ Backend Pick(ID3D12Device* device) {
       g_nv_mode = reinterpret_cast<NvSetSleepMode>(query(0xac1ca9e0));
       g_nv_sleep = reinterpret_cast<NvSleep>(query(0x852cd1d2));
       g_nv_marker = reinterpret_cast<NvSetMarker>(query(0xd9984c05));
+      g_nv_async = reinterpret_cast<NvSetAsyncMarker>(query(0x13c98f73));
+      g_nv_queue = reinterpret_cast<NvNotifyQueue>(query(0x03d6e8cb));
       NvSleepMode m = {};
       m.version = NvVersion<NvSleepMode>(1);
       if (g_nv_mode && g_nv_sleep && g_nv_marker && g_nv_mode(device, &m) == 0) return kReflex;
@@ -203,12 +220,28 @@ void Configure(ID3D12Device* device, int backend) {
 
 }  // namespace
 
-namespace rex::glue {
-
-void LatencyNoteGameThread() {
-  g_game_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
-  g_looked_us.store(NowUs(), std::memory_order_relaxed);
+#ifdef GOWJ_DEV_TOOLS
+// Test: how evenly the game begins and finishes its frames.
+void NoteEven(int which, uint64_t now) {
+  struct S { uint64_t last = 0; double sum = 0, square = 0, turn = 0, before = 0; int n = 0; };
+  static S all[2];
+  S& s = all[which];
+  const double ms = double(now - s.last) / 1000;
+  s.last = now;
+  if (ms > 100) return;
+  s.sum += ms;
+  s.square += ms * ms;
+  s.turn += std::abs(ms - s.before);
+  s.before = ms;
+  if (++s.n < 240) return;
+  const double mean = s.sum / s.n;
+  REXLOG_WARN("EVEN {}: {:.2f} ms, spread {:.0f}%, from one to the next {:.0f}%", which ? "finished" : "begun", mean,
+              100 * std::sqrt(std::max(0.0, s.square / s.n - mean * mean)) / mean, 100 * s.turn / s.n / mean);
+  s = S{s.last};
 }
+#endif
+
+namespace rex::glue {
 
 bool LatencyPaces() {
   const int b = g_backend.load(std::memory_order_relaxed);
@@ -226,6 +259,68 @@ double LatencySinceInput(uint64_t frame) {
   return t ? double(NowUs() - t) * 1e-6 : 0.0;
 }
 
+// Every frame that begins is finished, so the distance between both counts never changes. One view can look like another, so it
+// takes a row of frames that agree.
+void LatencyTrueFrame(uint64_t counted, uint64_t frame) {
+  static std::mutex mu;
+  static int64_t last = 0;
+  static int agree = 0;
+  std::lock_guard lock(mu);
+  const int64_t offset = g_offset.load(std::memory_order_relaxed) + int64_t(frame) - int64_t(counted);
+  agree = offset == last ? agree + 1 : 0;
+  last = offset;
+  if (agree < 24) return;
+  if (g_known.load(std::memory_order_relaxed) && g_offset.load(std::memory_order_relaxed) == offset) return;
+  g_offset.store(offset, std::memory_order_relaxed);
+  g_known.store(true, std::memory_order_relaxed);
+}
+
+uint64_t LatencyFrameUs(uint64_t frame) { return g_input_us[frame % 64].load(std::memory_order_relaxed); }
+
+// The driver has to know which queues only work on made-up pictures and which one shows them all. Otherwise it takes their
+// work for the game's and lets the frames of the game queue up.
+void LatencyFrameGenQueues(ID3D12CommandQueue* making, ID3D12CommandQueue* turning, ID3D12CommandQueue* showing) {
+  if (g_backend.load(std::memory_order_relaxed) != kReflex || !g_nv_queue) return;
+  int kind[3] = {0, 0, 1};  // renders, renders, presents outside the game's own beat
+#ifdef GOWJ_DEV_TOOLS
+  if (const char* e = std::getenv("GOWJ_OOB")) std::sscanf(e, "%d,%d,%d", &kind[0], &kind[1], &kind[2]);
+#endif
+  int result[3] = {};
+  ID3D12CommandQueue* const queue[3] = {making, turning, showing};
+  for (int i = 0; i < 3; ++i)
+    if (kind[i] >= 0) result[i] = g_nv_queue(queue[i], kind[i]);
+  REXLOG_INFO("LATENCY Reflex knows the queues of frame generation ({}, {}, {})", result[0], result[1], result[2]);
+}
+
+uint64_t LatencyShownFrame() { return g_present.load(std::memory_order_relaxed); }
+
+void LatencyFrameGenPresent(ID3D12CommandQueue* queue, uint64_t frame, bool made_up, bool start) {
+  static uint64_t shown = 0;  // the showing thread's
+  shown += start;
+  switch (g_backend.load(std::memory_order_relaxed)) {
+    case kReflex:
+      if (g_nv_async && frame) {
+        NvAsyncMarker m = {};
+        m.version = NvVersion<NvAsyncMarker>(1);
+        m.frame = frame;
+        m.type = start ? 11 : 12;  // OUT_OF_BAND_PRESENT_START, _END
+        m.present = shown;
+        g_nv_async(queue, &m);
+      }
+      break;
+    case kAntiLag:
+      if (start) AMD::AntiLag2DX12::SetFrameGenFrameType(&g_amd, made_up);
+      break;
+    default:
+      break;
+  }
+}
+
+void LatencyFrameGenHandedOver() {
+  if (g_backend.load(std::memory_order_relaxed) == kAntiLag) AMD::AntiLag2DX12::MarkEndOfFrameRendering(&g_amd);
+}
+
+
 const char* LatencyName() {
   switch (g_backend.load(std::memory_order_relaxed)) {
     case kReflex: return "Reflex";
@@ -238,23 +333,38 @@ const char* LatencyName() {
 
 double LatencyMs() { return g_latency_us.load(std::memory_order_relaxed) / 1000.0; }
 
-void LatencyBeforeInput(uint32_t user) {
-  if (user != 0 || GetCurrentThreadId() != g_game_thread.load(std::memory_order_relaxed)) return;
+// The hold comes before the engine reads its clock, and everything of a frame happens at one moment: the step it moves the
+// world by, the input it reads, and later the place of its picture on the screen's time line.
+uint64_t LatencyBeginFrame() {
+  g_game_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   ID3D12Device* device = g_device.load(std::memory_order_acquire);
-  if (!device) return;
-  // The game reads the controller more than once in a frame. The first time after its look code ran begins a new
-  // one; where nobody looks around (menus, movies) a finished picture tells.
-  static uint64_t last_done = 0, last_us = 0;
-  const uint64_t done = g_done.load(std::memory_order_acquire), now = NowUs(), looked = g_looked_us.load(std::memory_order_relaxed);
-  if (now - looked < 200000 ? looked <= last_us : done == last_done && now - last_us < 50000) return;
-  last_done = done;
-
+  if (!device) return 0;
+  static uint64_t last_us = 0;
+  const uint64_t now = NowUs();
   const int backend = g_backend.load(std::memory_order_relaxed);
   Configure(device, backend);
   const uint64_t previous = g_started.load(std::memory_order_relaxed);
   Mark(previous, kSimEnd);
   const uint64_t frame = previous + 1;
 
+#ifdef GOWJ_DEV_TOOLS
+  // Test: frames as uneven as in real play. GOWJ_UNREST=<ms>: up to so many are lost in a frame, in runs of a few frames.
+  static const double unrest = [] { const char* e = std::getenv("GOWJ_UNREST"); return e ? std::atof(e) : 0.0; }();
+  if (unrest > 0) {
+    static uint32_t seed = 1;
+    seed = seed * 1664525u + 1013904223u;
+    const uint64_t until = NowUs() + uint64_t(unrest * 1000 * double(seed >> 16) / 65536);
+    while (NowUs() < until) YieldProcessor();
+  }
+  // GOWJ_STALL=<ms>: a hitch of that length every five seconds.
+  static const double stall = [] { const char* e = std::getenv("GOWJ_STALL"); return e ? std::atof(e) : 0.0; }();
+  static uint64_t stalled = NowUs();
+  if (stall > 0 && NowUs() - stalled > 5000000) {
+    stalled = NowUs();
+    REXLOG_WARN("STALL {} ms", stall);
+    while (NowUs() - stalled < uint64_t(stall * 1000)) YieldProcessor();
+  }
+#endif
   if (g_on) {
     g_beat.Wait(g_hz);
     switch (backend) {
@@ -289,15 +399,22 @@ void LatencyBeforeInput(uint32_t user) {
     least = least_next;
     least_next = INT64_MAX;
   }
-  g_offset.store(std::min(least, least_next), std::memory_order_relaxed);
+  if (!g_known.load(std::memory_order_relaxed)) g_offset.store(std::min(least, least_next), std::memory_order_relaxed);
   last_us = after;
+#ifdef GOWJ_DEV_TOOLS
+  NoteEven(0, after);
+#endif
   g_input_us[frame % 64].store(last_us, std::memory_order_relaxed);
   g_started.store(frame, std::memory_order_release);
   Mark(frame, kSimStart);
   Mark(frame, kInput);
+  return after;
 }
 
 void LatencyFrameDone() {
+#ifdef GOWJ_DEV_TOOLS
+  NoteEven(1, NowUs());
+#endif
   const uint64_t frame = uint64_t(std::max<int64_t>(1, int64_t(g_done.fetch_add(1, std::memory_order_acq_rel)) + 1 + g_offset.load(std::memory_order_relaxed)));
   g_shown.store(frame, std::memory_order_release);
   {
@@ -443,8 +560,7 @@ extern "C" void GowjLatencyShown(ID3D12CommandQueue* queue) {
 #else
 
 namespace rex::glue {
-void LatencyNoteGameThread() {}
-void LatencyBeforeInput(uint32_t) {}
+uint64_t LatencyBeginFrame() { return 0; }
 void LatencyFrameDone() {}
 void LatencyPresent(ID3D12Device*, bool) {}
 bool LatencyPaces() { return false; }
@@ -453,6 +569,12 @@ double LatencyMs() { return 0; }
 uint64_t LatencyFrame() { return 0; }
 uint64_t LatencyNextFinished() { return 0; }
 double LatencySinceInput(uint64_t) { return 0; }
+uint64_t LatencyFrameUs(uint64_t) { return 0; }
+void LatencyFrameGenQueues(ID3D12CommandQueue*, ID3D12CommandQueue*, ID3D12CommandQueue*) {}
+uint64_t LatencyShownFrame() { return 0; }
+void LatencyFrameGenPresent(ID3D12CommandQueue*, uint64_t, bool, bool) {}
+void LatencyFrameGenHandedOver() {}
+void LatencyTrueFrame(uint64_t, uint64_t) {}
 }  // namespace rex::glue
 
 #endif
