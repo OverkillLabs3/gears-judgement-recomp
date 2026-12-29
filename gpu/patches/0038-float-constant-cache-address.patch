@@ -1,6 +1,6 @@
 Fix for 0026: a draw without float constants binds an empty buffer, but the cache still described the buffer
 before it. The next draw with those constants then kept the empty buffer, and Judgment hung the graphics card
-when its Options screen opened.
+when its Options screen opened (D3D12) or its main menu did (Vulkan).
 
 diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
 index 35071a0..ff907f0 100644
@@ -28,3 +28,24 @@ index 35071a0..ff907f0 100644
        if (pixel_shader != nullptr && float_constant_count_pixel > 0 &&
            float_pixel_size <= sizeof(float_constant_scratch_)) {
          std::memcpy(float_constants, float_constant_scratch_, float_pixel_size);
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -6532,6 +6532,8 @@
+       }
+     } else if (!(current_constant_buffers_up_to_date_ &
+                  (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFloatVertex))) {
++      // The binding moves to an empty buffer, so the cached constants no longer match its address.
++      uploaded_float_constants_vertex_.frame = UINT64_MAX;
+       constants_uploaded = true;
+       VkDescriptorBufferInfo& buffer_info =
+           current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferFloatVertex];
+@@ -6611,6 +6613,8 @@
+       }
+     } else if (!(current_constant_buffers_up_to_date_ &
+                  (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFloatPixel))) {
++      // The binding moves to an empty buffer, so the cached constants no longer match its address.
++      uploaded_float_constants_pixel_.frame = UINT64_MAX;
+       constants_uploaded = true;
+       VkDescriptorBufferInfo& buffer_info =
+           current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferFloatPixel];

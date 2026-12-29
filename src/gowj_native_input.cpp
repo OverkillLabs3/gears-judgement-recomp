@@ -20,7 +20,7 @@
 
 #include "gowj_keys.h"
 
-#include <windows.h>
+#include "gowj_platform.h"
 
 #include <algorithm>
 #include <atomic>
@@ -93,28 +93,23 @@ int64_t NowMs() {
 
 // Faulting-safe 32-bit read (array slots can lie in unmapped guest pages while probing).
 bool SafeBE32(const uint8_t* p, uint32_t* out) {
-  __try {
-    *out = BE32(p);
-    return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
-  }
+  return rex::glue::Guarded([&] { *out = BE32(p); });
 }
 
 // Copies a printable name of at most 23 characters. The entry can end at the end of its page, and
 // the game can free the page while it is read, so every byte is read inside the guard (checking
 // the first four and reading the rest unguarded crashed the game, most often in Spanish).
 size_t SafeName(const uint8_t* n, char (&out)[24]) {
-  __try {
+  size_t result = 0;
+  const bool read = rex::glue::Guarded([&] {
     size_t len = 0;
     while (len < 24 && n[len] >= 32 && n[len] < 127) {
       out[len] = char(n[len]);
       ++len;
     }
-    return (len == 0 || len >= 24 || n[len] != 0) ? 0 : len;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return 0;
-  }
+    if (len != 0 && len < 24 && n[len] == 0) result = len;
+  });
+  return read ? result : 0;
 }
 
 // The keys to watch come from the player's bindings (GOWJ_NATIVE_KEYS, set from gowj.toml at
@@ -153,12 +148,7 @@ struct Cand {
 // The game can free a page between the VirtualQuery and the read: drop the rest of that slice.
 template <typename F>
 bool GuardedSlice(F& fn, uint8_t* begin, uint8_t* end) {
-  __try {
-    fn(begin, end);
-    return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
-  }
+  return rex::glue::Guarded([&] { fn(begin, end); });
 }
 
 // Walks committed read/write guest memory in 4 MB slices (yielding between slices).
@@ -193,7 +183,7 @@ void ForEachSlice(uint8_t* membase, F&& fn) {
 // read from it by walking the array, so a lookalike string elsewhere cannot be mistaken for a
 // name.
 void ScanOnce(uint8_t* membase) {
-  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+  rex::glue::LowerThreadPriority();
   const ULONGLONG t0 = GetTickCount64();
   const char* const kAnchors[] = {"XboxTypeS_A", "XboxTypeS_B", "XboxTypeS_X",  "XboxTypeS_Y",
                                   "XboxTypeS_Start", "XboxTypeS_Back", "XboxTypeS_LeftX"};
@@ -405,12 +395,7 @@ void ScanThread(uint8_t* membase) {
 // recompiled code). The context passed in is a private copy, so a fault cannot corrupt the
 // caller's registers.
 bool SafeInvoke(PPCFunc* f, PPCContext* c, uint8_t* base) {
-  __try {
-    f(*c, base);
-    return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
-  }
+  return rex::glue::Guarded([&] { f(*c, base); });
 }
 
 std::unordered_set<uint32_t> g_bad_objects;  // player-input objects whose InputKey faulted
@@ -692,8 +677,8 @@ void NativeInputPump(PPCContext& ctx, uint8_t* base, uint32_t self) {
     const int64_t now = NowMs();
     if (now - last_ms > 2000) {
       last_ms = now;
-      char cwd[260] = {};
-      GetCurrentDirectoryA(260, cwd);
+      std::error_code ec;
+      const std::string cwd = std::filesystem::current_path(ec).string();
       std::ifstream kf("gowj_keys.txt");
       std::string first;
       kf >> first;
@@ -818,12 +803,10 @@ void NativeInputPump(PPCContext& ctx, uint8_t* base, uint32_t self) {
       next_ms = t + 3000;
       const int pref = GowjNativePreferKbm() ? 1 : 0;
       if (pref != last_written) {
-        wchar_t base[MAX_PATH]{};
-        if (GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) {
-          std::wstring dir = std::wstring(base) + L"\\GearsOfWarJudgmentPC\\user";
-          CreateDirectoryW((std::wstring(base) + L"\\GearsOfWarJudgmentPC").c_str(), nullptr);
-          CreateDirectoryW(dir.c_str(), nullptr);
-          std::ofstream out(dir + L"\\last_device.txt", std::ios::trunc);
+        if (const std::filesystem::path base = rex::glue::LocalDataDir(); !base.empty()) {
+          std::error_code ec;
+          std::filesystem::create_directories(base / "user", ec);
+          std::ofstream out(base / "user" / "last_device.txt", std::ios::trunc);
           out << (pref ? "kbm" : "pad") << "\n";
           last_written = pref;
         }

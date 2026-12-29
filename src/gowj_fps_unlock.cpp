@@ -16,7 +16,7 @@
 #include "gowj_fps_unlock.h"
 
 
-#include <windows.h>
+#include "gowj_platform.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -60,15 +60,14 @@ float ReadBEFloat(const uint8_t* p) {
 // Guarded: the game can free a page of the slice while it is being read.
 size_t FindInSlice(const uint8_t* membase, uint8_t* begin, uint8_t* end, uint8_t** out, size_t max) {
   size_t count = 0;
-  __try {
+  rex::glue::Guarded([&] {
     for (uint8_t* it = begin; it + 4 <= end && count < max;) {
       it = static_cast<uint8_t*>(std::memchr(it, 0x42, size_t(end - it - 3)));
       if (!it) break;
       if (((it - membase) & 3) == 0 && std::memcmp(it, kSig, 4) == 0) out[count++] = it;
       ++it;
     }
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-  }
+  });
   return count;
 }
 
@@ -111,7 +110,7 @@ struct Target {
 };
 
 void Worker() {
-  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  rex::glue::LowerThreadPriority();
   std::vector<Target> targets;
   int scans = 0;
   ULONGLONG next_scan = GetTickCount64() + 8000;

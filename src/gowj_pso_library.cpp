@@ -95,6 +95,10 @@ bool HashDesc(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, wchar_t* name /*[40]*
 }
 
 ID3D12PipelineLibrary* g_lib = nullptr;
+// Entries of older versions are never asked for again, and the file only grows. Above this size the session starts a new
+// library, fed from the old one, so it ends up holding what the game really uses. A full one is about 160 MB.
+constexpr LONGLONG kRenewAbove = 400ll << 20;
+ID3D12PipelineLibrary* g_old_lib = nullptr;
 std::vector<char> g_lib_blob;  // must stay alive as long as g_lib (D3D12 requirement)
 std::atomic<bool> g_lib_dirty{false};
 std::atomic<uint64_t> g_lib_hits{0}, g_lib_misses{0}, g_lib_stored{0};
@@ -111,6 +115,7 @@ std::wstring LibPath() {
 }
 
 void LibWriter() {
+  SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);  // processor and disk: the game comes first
   for (;;) {
     Sleep(30000);  // serializing is ~160 MB; keep it off SD-card / handheld hot paths
     if (!g_lib || !g_lib_dirty.exchange(false)) continue;
@@ -180,6 +185,14 @@ ID3D12PipelineLibrary* GetLib(ID3D12Device* dev) {
                   static_cast<uint32_t>(hr));
       hr = d1->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(&g_lib));
     }
+    if (loaded && blob.size() > size_t(kRenewAbove)) {
+      ID3D12PipelineLibrary* fresh = nullptr;
+      if (SUCCEEDED(d1->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(&fresh)))) {
+        g_old_lib = g_lib;
+        g_lib = fresh;
+        REXLOG_INFO("PSOLIB: renewing a library of {} bytes", blob.size());
+      }
+    }
     d1->Release();
     REXLOG_INFO("PSOLIB ready hr={:08x} loaded_existing={} file_bytes={}",
                 static_cast<uint32_t>(hr), loaded, blob.size());
@@ -211,6 +224,11 @@ HRESULT STDMETHODCALLTYPE HookPso(ID3D12Device* d, const D3D12_GRAPHICS_PIPELINE
     if (faulted) {
       g_lib_enabled = false;  // never touch the library again this session
       REXLOG_WARN("PSOLIB: LoadGraphicsPipeline faulted, library disabled for this session");
+    }
+    if (FAILED(hr) && !faulted && g_old_lib) {
+      hr = SafeLoad(g_old_lib, name, desc, r, out, &faulted);
+      if (SUCCEEDED(hr) && SUCCEEDED(lib->StorePipeline(name, static_cast<ID3D12PipelineState*>(*out)))) g_lib_dirty = true;
+      if (faulted) g_old_lib = nullptr;
     }
     from_lib = SUCCEEDED(hr);
     (from_lib ? g_lib_hits : g_lib_misses).fetch_add(1, std::memory_order_relaxed);

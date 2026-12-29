@@ -7,16 +7,17 @@
 // monitor height nor video memory alone predicts speed. The tier choice is therefore
 // conservative, and the tuner below steps DOWN when 60 fps is not held.
 //
-// Only NVIDIA hardware has been measured. AMD, Intel and handheld GPUs get a tier from
-// capability rules only: ROV and the High tier are enabled automatically for NVIDIA only,
-// everything else uses the runtime's own render path and tops out at Medium unless
-// gowj_quality = "high" is set.
+// Every maker's cards get the same renderer and the same tiers. The native renderer needs nothing beyond
+// Direct3D 12 feature level 11_0. Only the older "standard" renderer differs: it models the video memory in the
+// pixel shader (ROV) on NVIDIA and uses the runtime's choice elsewhere, where High is not picked automatically.
 
 #include "gowj_quality.h"
 
-#include <windows.h>
+#include "gowj_platform.h"
+#ifdef _WIN32
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -40,9 +41,9 @@ REXCVAR_DEFINE_BOOL(gowj_low_end_tweaks, true, "gfx",
                     "Low level only: switch off the game's lights, shadows, decals and post effects "
                     "(applied to a cached copy of the game's own config; Medium and High never use it)");
 REXCVAR_DEFINE_STRING(gowj_renderer, "auto", "gfx",
-                      "How the console's video memory is modelled: auto (in the pixel shader on NVIDIA, the "
-                      "runtime's choice elsewhere), native (experimental and the fastest: render targets are "
-                      "ordinary textures and are not copied through the console's 10 MB). Restart needed.");
+                      "How the console's video memory is modelled: auto or native (render targets are ordinary "
+                      "textures, the fastest on every graphics card), or standard (the older way, closer to the "
+                      "console: use it when lighting or effects look wrong). Restart needed.");
 
 REXCVAR_DEFINE_STRING(gowj_quality, "auto", "gfx",
                       "Graphics quality tier: auto (probe the GPU, step down if 60 fps is not "
@@ -94,6 +95,7 @@ struct Probe {
 
 Probe ProbeAdapter(int wanted_index) {
   Probe p;
+#ifdef _WIN32
   HMODULE dxgi = LoadLibraryA("dxgi.dll");
   HMODULE d3d12 = LoadLibraryA("d3d12.dll");
   if (!dxgi || !d3d12) return p;
@@ -152,17 +154,17 @@ Probe ProbeAdapter(int wanted_index) {
     p.ok = true;
   }
   chosen->Release();
+#else
+  (void)wanted_index;  // not asked: Medium is used, and the choice is the player's
+#endif
   return p;
 }
 
-std::wstring UserDir() {
-  wchar_t base[MAX_PATH]{};
-  if (!GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) return L"";
-  std::wstring d = std::wstring(base) + L"\\GearsOfWarJudgmentPC";
-  CreateDirectoryW(d.c_str(), nullptr);
-  d += L"\\user";
-  CreateDirectoryW(d.c_str(), nullptr);
-  return d;
+std::filesystem::path TuneFile() {
+  const std::filesystem::path dir = LocalDataDir() / "user";
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  return dir / "autotune.ini";
 }
 
 // autotune.ini: "gpu=<name>" and "offset=<-N>" (how many tiers below the probe's pick this
@@ -174,7 +176,7 @@ struct TuneState {
 };
 
 TuneState ReadTune() {
-  std::ifstream in(UserDir() + L"\\autotune.ini");
+  std::ifstream in(TuneFile());
   std::string line;
   TuneState t;
   while (std::getline(in, line)) {
@@ -191,7 +193,7 @@ int ReadOffset(const std::string& gpu) {
 }
 
 void WriteTune(const std::string& gpu, int off, int dd) {
-  std::ofstream out(UserDir() + L"\\autotune.ini", std::ios::trunc);
+  std::ofstream out(TuneFile(), std::ios::trunc);
   out << "gpu=" << gpu << "\noffset=" << off << "\ndd=" << dd << "\n";
 }
 
@@ -249,6 +251,8 @@ QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::pa
   if (GetEnvironmentVariableA("GOWJ_QUALITY", env, sizeof(env))) requested = Lower(env);
 
   const bool nvidia = p.vendor == 0x10DE;
+  // The native renderer only exists in the patched plugin (gpu\\patches); the stock one ignores its settings.
+  q.native = config_path.empty() || Lower(ConfigValue(config_path, "gowj_renderer")) != "standard";
   int base;
   std::string why;
   if (!p.ok) {
@@ -265,9 +269,9 @@ QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::pa
     base = 2;
     why = "12 GB+ discrete -> high";
   }
-  if (base == 2 && !(nvidia && p.rov)) {
+  if (base == 2 && !q.native && !(nvidia && p.rov)) {
     base = 1;
-    why += "; high needs ROV on NVIDIA (the only measured path) -> medium";
+    why += "; the standard renderer is slow on this card -> medium";
   }
   if (base == 2 && monitor_height < 1080) {
     base = 1;
@@ -385,8 +389,6 @@ QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::pa
   q.tex_soft_mb = std::min(t.tex_soft, q.tex_hard_mb / 2);
   const int cores_q = int(q.cores / 4);
   q.pso_threads = tier == 0 ? std::clamp(cores_q, 1, 2) : std::clamp(cores_q, 2, 3);
-  // The native renderer only exists in the patched plugin (gpu\\patches); the stock one ignores its settings.
-  q.native = !config_path.empty() && Lower(ConfigValue(config_path, "gowj_renderer")) == "native";
   q.rov = nvidia && p.rov && !q.native;
   q.reason = why;
   g_plan = q;
@@ -435,6 +437,7 @@ void QualityStartTuner(const QualityPlan& plan, bool managed) {
                 plan.source);
     return;
   }
+#ifdef _WIN32  // it is fed by the frame times of the D3D12 presenter hooks
   std::thread([plan] {
     const DWORD pid = GetCurrentProcessId();
     ULONGLONG t0 = GetTickCount64() + 75000;  // skip boot / first load
@@ -509,6 +512,7 @@ void QualityStartTuner(const QualityPlan& plan, bool managed) {
       }
     }
   }).detach();
+#endif
 }
 
 }  // namespace rex::glue

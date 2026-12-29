@@ -1,7 +1,13 @@
 // gowj keyboard+mouse -> pad driver implementation. See header for rationale.
 
+#ifdef GOWJ_DEV_TOOLS
+#include "gowj_profiler.h"
+#endif
 #include "gowj_kbm_input.h"
+#include "gowj_overlay.h"
+#include "gowj_platform.h"
 #include "gowj_native_input.h"
+#include "gowj_perf_watch.h"
 #include "gowj_view_accel.h"
 
 #include <algorithm>
@@ -157,7 +163,7 @@ REXCVAR_DEFINE_INT32(mnk_raw_look_mode, 2, "mnk",
 // is the point where the hybrid starts spilling into the time argument.
 REXCVAR_DEFINE_DOUBLE(mnk_raw_look_scale, 0.003, "mnk",
                       "Raw mouse-look gain: engine turn units per mouse pixel. "
-                      "Higher turns farther per pixel. F11/F12 change it live.");
+                      "Higher turns farther per pixel. F5/F6 change it live.");
 // The menu cursor is driven by the SAME two patched sites, so raw look would fling
 // it. Measured on the guest's own dispatch target: the camera consumer is
 // 0x82638CB8 and the UI consumer is 0x823A9398. Blacklisting the UI one (rather
@@ -197,6 +203,8 @@ std::atomic<uint64_t> g_raw_look_tick[2]{ {0}, {0} };
 // number that says whether the engine ate it or clamped it.
 std::atomic<uint32_t> g_note_n[2]{ {0}, {0} };
 std::atomic<float> g_note_f29[2]{ {0.0f}, {0.0f} };
+// The time step of the frame being computed, as the game passes it to the look axes.
+std::atomic<float> g_step[2]{ {0.0f}, {0.0f} };
 std::atomic<float> g_note_dt[2]{ {0.0f}, {0.0f} };
 std::atomic<float> g_note_raw[2]{ {0.0f}, {0.0f} };
 std::atomic<float> g_note_want[2]{ {0.0f}, {0.0f} };
@@ -287,6 +295,9 @@ static bool InMenus() { return REXCVAR_GET(mnk_raw_look) && !RawLookConsumerLive
 // Signed look angle (engine units: 1.0 = one second at full deflection) the
 // mouse asked for since the last take, on this axis.
 static std::atomic<double> g_frame_want[2]{ {0.0}, {0.0} };
+extern "C" float GowjFrameStep(int axis) {
+  return axis == 0 || axis == 1 ? g_step[axis].load(std::memory_order_relaxed) : 0.0f;
+}
 extern "C" double GowjTakeFrameWant(int axis) {
   if (axis != 0 && axis != 1) return 0.0;
   return g_frame_want[axis].exchange(0.0, std::memory_order_relaxed);
@@ -347,6 +358,10 @@ extern "C" int GowjRawLookAxis(int axis, float axis_sign, float stick_angle,
                                float f29, float dt, float* out_axis,
                                float* out_dt) {
   if (axis != 0 && axis != 1 || !out_axis || !out_dt) return 0;
+  g_step[axis].store(dt, std::memory_order_relaxed);
+#ifdef GOWJ_DEV_TOOLS
+  if (axis == 0) rex::glue::FrameLogNote(2, uint64_t(double(dt) * 1e6));
+#endif
   const float bank = GowjRawLookUnits(axis);
   if (bank == 0.0f) return 0;  // a stick-only frame: leave the guest's own value
   const double scale = REXCVAR_GET(mnk_raw_look_scale);
@@ -859,33 +874,6 @@ X_RESULT GowjKbmInputDriver::GetDeviceState(DeviceId id,
     }
   }
 
-  // LIVE GAIN TUNING. This runtime has no settings overlay and no console key
-  // (measured: bind_settings/bind_debug are absent from the 95-cvar dump), so
-  // without a hot key every sensitivity change costs a full restart - and the
-  // right number here is a feel judgement the player makes in seconds, not
-  // something derivable from the guest's constants. F11 = 20% less, F12 = 20%
-  // more, only while the pointer is captured, and the value is logged so the one
-  // the player settles on can be read out of the game log and made the default.
-  static std::atomic<bool> f11_held{false};
-  static std::atomic<bool> f12_held{false};
-  if (mouse_captured_.load(std::memory_order_relaxed)) {
-    const bool k11 = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
-    const bool k12 = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
-    if ((k11 && !f11_held.exchange(true)) || (k12 && !f12_held.exchange(true))) {
-      const double cur = REXCVAR_GET(mnk_raw_look_scale);
-      const double next = std::clamp(k11 ? cur / 1.2 : cur * 1.2, 0.00002, 0.5);
-      REXCVAR_SET(mnk_raw_look_scale, next);
-      REXLOG_INFO("RAWLOOK mnk_raw_look_scale {} -> {} ({}) - not written to "
-                  "gowj.toml, so it reverts on restart; copy it there to keep it",
-                  cur, next, k11 ? "F11 less sensitive" : "F12 more sensitive");
-    }
-    if (!k11) f11_held.store(false);
-    if (!k12) f12_held.store(false);
-  } else {
-    f11_held.store(false);
-    f12_held.store(false);
-  }
-
   const float sens = static_cast<float>(REXCVAR_GET(mnk_sensitivity));
   const float yaw_scale = static_cast<float>(REXCVAR_GET(mnk_yaw_scale));
   const float pitch_scale = static_cast<float>(REXCVAR_GET(mnk_pitch_scale));
@@ -1084,8 +1072,38 @@ X_RESULT GowjKbmInputDriver::GetDeviceKeystroke(DeviceId id, uint32_t flags,
   return X_ERROR_SUCCESS;
 }
 
+#ifdef GOWJ_DEV_TOOLS
+static GowjKbmInputDriver* g_test_driver = nullptr;
+static rex::ui::Window* g_test_window = nullptr;
+
+// See InjectInput in gowj_fsr.cpp.
+extern "C" void GowjTestInput(char kind, int a, int b) {
+  if (!g_test_driver) return;
+  g_test_window->app_context().CallInUIThread([=] {
+    using rex::ui::MouseEvent;
+    if (kind == 'k') {
+      rex::ui::KeyEvent down(g_test_window, VirtualKey(a), 1, false, false, false, false, false);
+      g_test_driver->OnKeyDown(down);
+      rex::ui::KeyEvent up(g_test_window, VirtualKey(a), 1, true, false, false, false, false);
+      g_test_driver->OnKeyUp(up);
+      return;
+    }
+    MouseEvent move(g_test_window, MouseEvent::Button::kNone, a, b);
+    g_test_driver->OnMouseMove(move);
+    if (kind != 'c') return;
+    MouseEvent click(g_test_window, MouseEvent::Button::kLeft, a, b);
+    g_test_driver->OnMouseDown(click);
+    g_test_driver->OnMouseUp(click);
+  });
+}
+#endif
+
 void GowjKbmInputDriver::OnWindowAvailable(rex::ui::Window* window) {
   window_ = window;
+#ifdef GOWJ_DEV_TOOLS
+  g_test_driver = this;
+  g_test_window = window;
+#endif
   if (window_) {
     window_->AddInputListener(this, window_z_order());
     window_->AddListener(this);  // focus/minimize, for ReleaseAll
@@ -1097,7 +1115,8 @@ void GowjKbmInputDriver::OnWindowAvailable(rex::ui::Window* window) {
 void GowjKbmInputDriver::UpdateCapture() {
   bool want = look_enabled_.load(std::memory_order_relaxed) &&
               has_focus_.load(std::memory_order_relaxed) &&
-              !overlay_open_.load(std::memory_order_relaxed);
+              !overlay_open_.load(std::memory_order_relaxed) &&
+              !rex::glue::OverlayMenuOpen();
   if (mouse_captured_.exchange(want, std::memory_order_relaxed) == want) {
     return;
   }
@@ -1117,11 +1136,13 @@ void GowjKbmInputDriver::ReleaseAll() {
           }
         }
       }
+      for (auto vk : held_keys_) rex::glue::NoteKeyState(int(vk), false);
       held_keys_.clear();
       RecomputeLocked();
     }
   }
   lmb_down_.store(false, std::memory_order_relaxed);
+  for (const int vk : {0x01, 0x02, 0x04, 0x05, 0x06}) rex::glue::NoteKeyState(vk, false);
   rmb_down_.store(false, std::memory_order_relaxed);
   mouse_dx_.store(0.0f, std::memory_order_relaxed);
   mouse_dy_.store(0.0f, std::memory_order_relaxed);
@@ -1132,11 +1153,19 @@ void GowjKbmInputDriver::ReleaseAll() {
 void GowjKbmInputDriver::OnKeyDown(rex::ui::KeyEvent& e) {
   auto vk = e.virtual_key();
 
-  // Insert (or F1) is the pointer-lock toggle: capture is on by default so the
-  // mouse aims the moment gameplay starts, and this hands the cursor back for
-  // the ImGui overlays and Alt+Tabbing without leaving the window.
-  if ((vk == VirtualKey::kInsert || vk == VirtualKey::kF1) &&
-      e.repeat_count() <= 1) {
+  // The overlay's keys, and every key while its menu is open.
+  const bool repeat = e.prev_state() || e.repeat_count() > 1;
+  const bool menu = rex::glue::OverlayMenuOpen();
+  if (repeat && menu) return;
+  if (!repeat && rex::glue::OverlayKey(vk, true)) {
+    // Opened or closed: let go of held keys, and hand the pointer over.
+    if (menu != rex::glue::OverlayMenuOpen()) ReleaseAll();
+    return;
+  }
+
+  // F1 is the pointer-lock toggle: capture is on by default so the mouse aims the
+  // moment gameplay starts, and this hands the cursor back without leaving the window.
+  if (vk == VirtualKey::kF1 && !repeat) {
     bool enabled = !look_enabled_.load(std::memory_order_relaxed);
     look_enabled_.store(enabled, std::memory_order_relaxed);
     REXLOG_INFO("gowj mouse-look {}", enabled ? "ON (pointer captured)"
@@ -1185,6 +1214,7 @@ void GowjKbmInputDriver::OnKeyDown(rex::ui::KeyEvent& e) {
 
 void GowjKbmInputDriver::OnKeyUp(rex::ui::KeyEvent& e) {
   auto vk = e.virtual_key();
+  if (rex::glue::OverlayKey(vk, false)) return;
   std::lock_guard lock(bind_mutex_);
   if (!StoreKey(vk, false)) {
     return;
@@ -1203,7 +1233,7 @@ void GowjKbmInputDriver::OnKeyUp(rex::ui::KeyEvent& e) {
 void GowjKbmInputDriver::OnKeyChar(rex::ui::KeyEvent& e) {
   // Forward printable characters as pad keystrokes (text-entry dialogs).
   auto vk = e.virtual_key();
-  if (vk == VirtualKey::kNone) return;
+  if (vk == VirtualKey::kNone || rex::glue::OverlayMenuOpen()) return;
   X_INPUT_KEYSTROKE ks{};
   ks.virtual_key = static_cast<uint16_t>(vk);
   ks.unicode = 0;
@@ -1213,8 +1243,19 @@ void GowjKbmInputDriver::OnKeyChar(rex::ui::KeyEvent& e) {
   if (keystrokes_.size() < 64) keystrokes_.push_back(ks);
 }
 
+static void NoteMouseButton(rex::ui::MouseEvent::Button button, bool down) {
+  constexpr int kVirtualKeys[] = {0, 0x01, 0x02, 0x04, 0x05, 0x06};  // none, left, right, middle, X1, X2
+  if (const int vk = kVirtualKeys[int(button)]) rex::glue::NoteKeyState(vk, down);
+}
+
 void GowjKbmInputDriver::OnMouseDown(rex::ui::MouseEvent& e) {
   using Button = rex::ui::MouseEvent::Button;
+  if (rex::glue::OverlayMenuOpen()) {
+    rex::glue::OverlayMouse(e.x(), e.y());
+    if (e.button() == Button::kLeft) rex::glue::OverlayMouseButton(0, true);
+    return;
+  }
+  NoteMouseButton(e.button(), true);
   if (InMenus()) {
     // Menus have no cursor (Scaleform, pad-driven): left click accepts, right
     // click goes back.
@@ -1240,6 +1281,11 @@ void GowjKbmInputDriver::OnMouseDown(rex::ui::MouseEvent& e) {
 
 void GowjKbmInputDriver::OnMouseUp(rex::ui::MouseEvent& e) {
   using Button = rex::ui::MouseEvent::Button;
+  if (rex::glue::OverlayMenuOpen()) {
+    if (e.button() == Button::kLeft) rex::glue::OverlayMouseButton(0, false);
+    return;
+  }
+  NoteMouseButton(e.button(), false);
   if (e.button() == Button::kLeft) {
     lmb_down_.store(false, std::memory_order_relaxed);
   } else if (e.button() == Button::kRight) {
@@ -1257,6 +1303,11 @@ void GowjKbmInputDriver::OnMouseUp(rex::ui::MouseEvent& e) {
 }
 
 void GowjKbmInputDriver::OnMouseMove(rex::ui::MouseEvent& e) {
+  if (rex::glue::OverlayMenuOpen()) {
+    rex::glue::OverlayMouse(e.x(), e.y());
+    return;
+  }
+  UpdateCapture();  // the menu may have been closed with its own button
   if (!mouse_captured_.load(std::memory_order_relaxed)) return;
   if (InMenus() && REXCVAR_GET(mnk_menu_mouse_nav)) {
     // Mouse travel steps the menu focus one d-pad press per mnk_menu_mouse_step
@@ -1291,6 +1342,11 @@ void GowjKbmInputDriver::OnMouseWheel(rex::ui::MouseEvent& e) {
   if (e.scroll_y() == 0) {
     return;
   }
+  if (rex::glue::OverlayMenuOpen()) {
+    rex::glue::OverlayMouseWheel(e.scroll_y() > 0 ? 1.0f : -1.0f);
+    e.set_handled(true);
+    return;
+  }
   // Weapon swap. The in-game tutorial prompt confirmed pad Y is "swap between
   // your primary weapons"; the bumpers are melee/grenade, so a wheel detent must
   // tap Y, not LB/RB. Judgment carries a limited kit, so either direction just
@@ -1319,6 +1375,11 @@ bool GowjKbmInputDriver::StoreKey(VirtualKey vk, bool down) {
     return down ? held_keys_.insert(k).second : held_keys_.erase(k) != 0;
   };
   bool changed = track(vk);
+  rex::glue::NoteKeyState(int(vk), down);
+  if (vk == VirtualKey::kShift || vk == VirtualKey::kControl || vk == VirtualKey::kMenu) {
+    // Left and right come as one key: the game's bindings ask for the left one.
+    rex::glue::NoteKeyState(vk == VirtualKey::kShift ? 0xA0 : vk == VirtualKey::kControl ? 0xA2 : 0xA4, down);
+  }
   // The key names in the binding table are the generic modifier codes, but
   // Windows delivers kLShift/kRShift &c., so a press counts as both.
   VirtualKey generic = VirtualKey::kNone;

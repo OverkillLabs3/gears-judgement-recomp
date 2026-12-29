@@ -13,6 +13,9 @@
   Folder of the RexGlue SDK (it contains bin\rexglue.exe and lib\cmake). May also be given
   through the REXGLUE_SDK environment variable.
 
+.PARAMETER Version
+  Version shown in the launcher. The default is the one in RELEASE_NOTES.md.
+
 .PARAMETER Clean
   Delete generated\ and out\ first.
 
@@ -21,6 +24,7 @@
 #>
 param(
     [string]$Sdk = $env:REXGLUE_SDK,
+    [string]$Version = '',
     [switch]$Clean
 )
 
@@ -39,7 +43,7 @@ if (-not (Test-Path $rexglue)) { Fail "rexglue.exe not found in $Sdk\bin." }
 if (-not (Test-Path 'game\default.xex')) {
     Fail 'game\default.xex is missing. Copy default.xex from your own copy of the game into the game folder.'
 }
-foreach ($tool in 'cmake', 'ninja', 'python') {
+foreach ($tool in 'cmake', 'ninja', 'python', 'dotnet') {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Fail "$tool was not found on PATH." }
 }
 
@@ -78,7 +82,10 @@ if ($LASTEXITCODE -ne 0) { Fail 'rexglue codegen failed.' }
 # ---- configure + build ------------------------------------------------------------------------
 $build = Join-Path $root 'out\build\release'
 Step 'Configuring'
-cmake -S . -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+# A profile made from the same default.xex (BUILDING.md, "Profile-guided build") is used when there is one.
+$pgo = if (Test-Path pgo\gowj.profdata) { 'use' } else { 'off' }
+Write-Host "profile-guided optimization of the game code: $pgo"
+cmake -S . -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DGOWJ_PGO=$pgo" -DGOWJ_LTO=ON `
     "-DCMAKE_C_COMPILER=$llvm\clang.exe" "-DCMAKE_CXX_COMPILER=$llvm\clang++.exe" `
     "-DCMAKE_LINKER=$llvm\lld-link.exe" "-DCMAKE_PREFIX_PATH=$Sdk"
 if ($LASTEXITCODE -ne 0) { Fail 'CMake configure failed.' }
@@ -98,14 +105,17 @@ Step 'Collecting the release files'
 $pkg = Join-Path $root 'out\package'
 if (Test-Path $pkg) { Remove-Item $pkg -Recurse -Force }
 New-Item -ItemType Directory -Path $pkg | Out-Null
-foreach ($f in 'GearsOfWarJudgment.exe', 'Graphics Settings.exe') {
-    $src = Join-Path $build "package\$f"
-    if (-not (Test-Path $src)) { Fail "$f was not produced." }
-    Copy-Item $src $pkg
-}
+$src = Join-Path $build 'package\GearsOfWarJudgment.exe'
+if (-not (Test-Path $src)) { Fail 'GearsOfWarJudgment.exe was not produced.' }
+Copy-Item $src $pkg
+# The launcher reads the shipped defaults; the game writes the same file on its first start.
+New-Item -ItemType Directory -Path "$pkg\config" | Out-Null
+Copy-Item config\gowj.default.toml "$pkg\config"
+if (-not $Version -and (Get-Content RELEASE_NOTES.md -TotalCount 1) -match 'v([0-9.]+)') { $Version = $Matches[1] }
+& launcher\shell\publish.ps1 -Out $pkg -Version $Version
 
-# The official upscaler libraries (put into out\gpu by build-gpu.ps1) sit next to the exes, where the
-# game and the settings window look for them. Without build-gpu.ps1 there are none and the upscaler
+# The official upscaler libraries (put into out\gpu by build-gpu.ps1) sit next to the exe, where the
+# game looks for them. Without build-gpu.ps1 there are none and the upscaler
 # options simply do nothing.
 # Upscalers are switched off in this release (kTemporalUpscalers in src/gowj_quality.h), so their libraries are not shipped.
 foreach ($dll in @()) {
@@ -115,5 +125,5 @@ foreach ($dll in @()) {
 
 Write-Host "`nDone. Release files: $pkg" -ForegroundColor Green
 Write-Host '  GearsOfWarJudgment.exe   the game, one self-contained file (no installer, nothing to download)'
-Write-Host '  Graphics Settings.exe    settings window; keep it in the same folder as the game exe'
-Write-Host 'Run GearsOfWarJudgment.exe. The first launch unpacks its files and asks for your game folder.'
+Write-Host '  Launcher.exe             settings and Play; needs the launcher folder next to it'
+Write-Host 'Run Launcher.exe. The first launch of the game unpacks its files.'

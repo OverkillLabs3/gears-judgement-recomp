@@ -185,7 +185,7 @@ class GowjKbmInputDriver final : public InputDriver,
   std::atomic<bool> lmb_down_{false};
   std::atomic<bool> rmb_down_{false};
   std::atomic<uint32_t> packet_{1};
-  // look_enabled_ is the user's toggle (Insert / F1); mouse_captured_ is what
+  // look_enabled_ is the user's toggle (F1); mouse_captured_ is what
   // is actually applied to the window, i.e. the AND of that and focus.
   std::atomic<bool> look_enabled_{true};
   std::atomic<bool> has_focus_{true};

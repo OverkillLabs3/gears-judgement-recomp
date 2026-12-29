@@ -20,7 +20,7 @@
 #include "gowj_view_accel.h"
 #include "gowj_native_input.h"
 
-#include <windows.h>
+#include "gowj_platform.h"
 
 #include <atomic>
 #include <cmath>
@@ -38,6 +38,7 @@
 
 extern "C" bool GowjRawLookLive();
 extern "C" double GowjTakeFrameWant(int axis);
+extern "C" float GowjFrameStep(int axis);
 
 REXCVAR_DEFINE_BOOL(mnk_view_accel, false, "mnk",
                     "Keep the game's thumbstick look acceleration on mouse look. "
@@ -179,8 +180,10 @@ void Hook(PPCContext& ctx, uint8_t* base) {
   }
   // Uncapped mouse look: the axis arriving here was clamped to +/-1 by the input
   // handler, so replace it with the frame's whole mouse angle divided by the
-  // frame's own duration - the rate the game then integrates back over that
-  // same frame. Exact at any flick speed and any frame rate.
+  // game's own time step - the rate the game then integrates back over that
+  // same step. Exact at any flick speed and any frame rate. (Divided by the
+  // time between two calls it was off by the difference, up to a millisecond,
+  // which shook the camera at high frame rates.)
   LARGE_INTEGER now;
   QueryPerformanceCounter(&now);
   const int64_t last = g_last_qpc[kAxis].exchange(now.QuadPart, std::memory_order_relaxed);
@@ -188,7 +191,8 @@ void Hook(PPCContext& ctx, uint8_t* base) {
   if (self && want != 0.0 && GowjRawLookLive() && REXCVAR_GET(mnk_uncapped_look)) {
     const double gap = last ? double(now.QuadPart - last) / double(QpcFreq()) : 1.0;
     if (gap <= 0.1) {
-      const double dt = gap < 0.004 ? 0.004 : gap;
+      const float step = GowjFrameStep(kAxis);
+      const double dt = step > 0.0005f ? step : gap < 0.004 ? 0.004 : gap;
       const float value = static_cast<float>(want / dt);
       uint32_t bits;
       std::memcpy(&bits, &value, 4);

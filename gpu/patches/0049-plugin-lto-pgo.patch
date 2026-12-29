@@ -1,0 +1,53 @@
+diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
+index 6626df5..32999ff 100644
+--- a/src/graphics/CMakeLists.txt
++++ b/src/graphics/CMakeLists.txt
+@@ -121,6 +121,33 @@ if(GOWJ_DEV_TOOLS)
+     target_compile_definitions(rexgpu-xenos PRIVATE GOWJ_DEV_TOOLS=1)
+ endif()
+ 
++# Link-time and profile-guided optimization of the plugin (clang).
++#   REXGPU_PGO=gen  instrumented: writes a profile every 20 s, run with LLVM_PROFILE_FILE=<dir>/%m.profraw
++#   REXGPU_PGO=use  built with the merged one: llvm-profdata merge -o <REXGPU_PGO_PROFDATA> *.profraw
++option(REXGPU_LTO "Link-time optimization of the graphics plugin" OFF)
++set(REXGPU_PGO "off" CACHE STRING "Profile-guided optimization of the graphics plugin: off, gen, use")
++set(REXGPU_PGO_PROFDATA "" CACHE FILEPATH "Merged profile for REXGPU_PGO=use")
++if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
++    if(REXGPU_LTO)
++        target_compile_options(rexgpu-xenos PRIVATE -flto=thin)
++    endif()
++    if(REXGPU_PGO STREQUAL "gen")
++        target_compile_options(rexgpu-xenos PRIVATE -fprofile-instr-generate)
++        target_compile_definitions(rexgpu-xenos PRIVATE REXGPU_PGO_GEN=1)
++        if(WIN32)
++            get_filename_component(_llvm_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
++            file(GLOB _prof_libs "${_llvm_bin}/../lib/clang/*/lib/windows/clang_rt.profile-x86_64.lib")
++            list(GET _prof_libs 0 _prof_lib)
++            target_link_libraries(rexgpu-xenos PRIVATE "${_prof_lib}")
++        else()
++            target_link_options(rexgpu-xenos PRIVATE -fprofile-instr-generate)
++        endif()
++    elseif(REXGPU_PGO STREQUAL "use" AND EXISTS "${REXGPU_PGO_PROFDATA}")
++        target_compile_options(rexgpu-xenos PRIVATE "-fprofile-instr-use=${REXGPU_PGO_PROFDATA}"
++                               -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin)
++    endif()
++endif()
++
+ # Optional AMD FidelityFX upscaler (FSR) support: public API headers only (loaded at run time).
+ set(GOWJ_FFX_SDK "${REXGLUE_ROOT}/../ffx-sdk/Kits/FidelityFX" CACHE PATH "AMD FidelityFX SDK Kits/FidelityFX folder")
+ if(WIN32 AND EXISTS "${GOWJ_FFX_SDK}/api/include/ffx_api.h")
+diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
+index 5bd3dc5..88eaed6 100644
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -95,6 +95,10 @@ endif()
+ 
+ add_library(rexui OBJECT ${REXUI_SOURCES})
+ add_library(rex::ui ALIAS rexui)
++# The debug layer switch GOWJ_D3D12_DEBUG=1 is in the Direct3D 12 provider (option of the graphics plugin).
++if(GOWJ_DEV_TOOLS)
++    target_compile_definitions(rexui PRIVATE GOWJ_DEV_TOOLS=1)
++endif()
+ 
+ rex_target_pch(rexui <rex/math.h>)
+ 

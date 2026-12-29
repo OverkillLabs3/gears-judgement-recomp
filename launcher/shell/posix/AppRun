@@ -1,0 +1,23 @@
+#!/bin/bash
+# Starts the launcher, or with --play the game at once.
+#
+# Settings, saves and logs live in data/ next to the AppImage when that folder can be written, else in
+# ~/.local/share/<id>. LAUNCHER_ROOT chooses another folder.
+set -euo pipefail
+
+# Steam and other launchers preload libraries of the host; none of them belong in here.
+unset LD_PRELOAD LD_AUDIT 2>/dev/null || true
+
+appdir=${APPDIR:-$(cd -- "$(dirname -- "$(readlink -f "$0")")" && pwd)}
+. "$appdir/usr/share/launcher/app.env"   # APP_ID, APP_VERSION, APP_HOME_VARIABLE
+if [ "${1:-}" = --version ]; then echo "$APP_ID $APP_VERSION"; exit 0; fi
+
+if [ -z "${LAUNCHER_ROOT:-}" ]; then
+    beside=$(dirname -- "$(readlink -f "${APPIMAGE:-$appdir}")")
+    if [ -w "$beside" ]; then LAUNCHER_ROOT=$beside/data; else LAUNCHER_ROOT=${XDG_DATA_HOME:-$HOME/.local/share}/$APP_ID; fi
+fi
+mkdir -p "$LAUNCHER_ROOT"
+export LAUNCHER_ROOT LAUNCHER_DATA="$appdir/usr/share/launcher" LAUNCHER_START="$appdir/usr/bin/start-game"
+export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+[ -z "${APP_HOME_VARIABLE:-}" ] || export "$APP_HOME_VARIABLE=$LAUNCHER_ROOT"
+exec "$appdir/usr/bin/launcher" "$@"

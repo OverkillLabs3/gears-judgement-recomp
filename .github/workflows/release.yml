@@ -1,0 +1,106 @@
+name: Linux and macOS packages
+
+# The program holds the game's translated code, so a build needs default.xex. It is not in this repository:
+# the secret GAME_XEX_URL names a private place to download it from, GAME_XEX_TOKEN (optional) is sent as a
+# bearer token. Without the secret the build stops here with a message.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-24.04 }
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { name: macos-arm64, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch default.xex
+        env:
+          GAME_XEX_URL: ${{ secrets.GAME_XEX_URL }}
+          GAME_XEX_TOKEN: ${{ secrets.GAME_XEX_TOKEN }}
+        run: |
+          [ -n "$GAME_XEX_URL" ] || { echo '::error::The secret GAME_XEX_URL is not set.'; exit 1; }
+          mkdir -p game
+          if [ -n "$GAME_XEX_TOKEN" ]; then set -- -H "Authorization: Bearer $GAME_XEX_TOKEN" -H 'Accept: application/octet-stream'; fi
+          curl -sSfL --retry 3 "$@" -o game/default.xex "$GAME_XEX_URL"
+          [ "$(head -c 4 game/default.xex)" = XEX2 ] || { echo '::error::The download is not an Xbox 360 executable.'; exit 1; }
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libstdc++-14-dev cmake ninja-build pkg-config \
+            curl patchelf squashfs-tools libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libdecor-0-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libdrm-dev libgbm-dev
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
+          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-18 100
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install ninja || true
+
+      - name: Build and package
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; else version=dev-${GITHUB_SHA::7}; fi
+          bash scripts/build-posix.sh --version "$version"
+
+      # Runners have no FUSE, so the image is unpacked instead of mounted.
+      - name: Check the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP"
+          image=$(ls "$GITHUB_WORKSPACE"/out/linux/*.AppImage)
+          "$image" --appimage-extract > /dev/null
+          squashfs-root/AppRun --version
+          if LD_LIBRARY_PATH=squashfs-root/usr/lib ldd squashfs-root/usr/bin/{gowj,launcher,librexgpu-xenos.so} | grep 'not found'; then exit 1; fi
+
+      - name: Check the app
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/image" out/macos/*.dmg
+          "$RUNNER_TEMP/image/Gears of War Judgment.app/Contents/MacOS/GearsOfWarJudgment" --version
+          hdiutil detach "$RUNNER_TEMP/image"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GearsOfWarJudgment-${{ matrix.name }}
+          path: |
+            out/linux/*.AppImage
+            out/macos/*.dmg
+          if-no-files-found: error
+
+  # A tag gets a draft release with the packages; it is published by hand.
+  draft:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: packages, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd packages && find . -type f \( -name '*.AppImage' -o -name '*.dmg' \) -exec sha256sum {} + > SHA256SUMS.txt)
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
+          find packages -type f -exec gh release upload "$GITHUB_REF_NAME" --clobber {} +

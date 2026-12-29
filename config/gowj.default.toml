@@ -1,7 +1,7 @@
 # Gears of War: Judgment (PC) settings.
 #
 # On first launch this file is copied to config/gowj.toml, and that copy is what the game
-# loads. Edit config/gowj.toml (or press F4 in game); delete it to go back to these defaults.
+# loads. Edit config/gowj.toml (or use the launcher, or press Insert in game); delete it to go back to these defaults.
 # This default file is refreshed on every build, your copy never is.
 #
 # Every key is a real setting name. A name the game does not know is reported in the log as
@@ -34,16 +34,16 @@ present_letterbox = false
 #        launch if 60 fps is not held (it never raises it by itself).
 # low    1280x720 internal, no SMAA, 4x anisotropic filtering   (handhelds, integrated GPUs)
 # medium 1280x720 internal + SMAA, 8x anisotropic filtering
-# high   720p internal + SMAA, 16x anisotropic filtering        (12 GB+ NVIDIA cards)
+# high   720p internal + SMAA, 16x anisotropic filtering        (cards with 12 GB or more)
 # Adding any of these to your config overrides the tier for that one setting:
 #   draw_resolution_scale_x / draw_resolution_scale_y (1 or 2), anisotropic_override (0-5),
 #   native_2x_msaa, texture_cache_memory_limit_soft / _hard / _render_to_texture,
 #   d3d12_pipeline_creation_threads, render_target_path_d3d12 ("rov"), gowj_smaa, gowj_fsr.
 gowj_quality = "auto"
 
-# auto = the standard renderer. native = experimental and faster: the game's render targets are
-# ordinary textures instead of a model of the console's 10 MB of video memory. Try it when the
-# graphics card is the limit; go back to auto if lighting or effects look wrong.
+# auto = the fast renderer, on every graphics card: the game's render targets are ordinary textures.
+# standard = the older one, a model of the console's 10 MB of video memory. Try it if lighting or
+# effects look wrong; it needs about twice the time.
 gowj_renderer = "auto"
 
 # Anti-aliasing is done by SMAA in the final-image pass (gowj_smaa), so the runtime's own
@@ -53,7 +53,7 @@ swap_post_effect = "none"
 # Dither the final 8-bit output to hide banding in smoke, sky and dark walls.
 present_dither = true
 
-# Approximate alpha-test compare; stops alpha-tested edges flickering on NVIDIA GPUs.
+# Approximate alpha-test compare; stops alpha-tested edges flickering on some GPUs.
 use_fuzzy_alpha_epsilon = true
 
 # ---------- Final image (SMAA + FSR) ----------
@@ -86,8 +86,12 @@ vsync = true
 # is a cap (30, 90, 120...). Press F8 in game to switch between unlocked and this value.
 gowj_pace_hz = 60
 
+# Unlocked, or when the PC cannot hold the limit: a frame that comes much earlier than the ones
+# before it waits a moment, which keeps the motion even. false = every frame at once.
+gowj_pace_smooth = true
+
 # Variable refresh rate (G-Sync / FreeSync). Turn this on together with gowj_pace_hz = 0 if
-# your monitor supports it; without it, an unlocked frame rate has uneven frame spacing.
+# your monitor supports it.
 d3d12_allow_variable_refresh_rate_and_tearing = false
 
 # ---------- Keyboard and mouse ----------
@@ -113,8 +117,7 @@ mnk_raw_look = true
 mnk_raw_look_mode = 2
 
 # Mouse sensitivity: engine turn units per mouse pixel. Higher turns farther per pixel.
-# F11 lowers it by 20% and F12 raises it by 20% while playing (the new value is logged);
-# copy it here to keep it.
+# F5 lowers it and F6 raises it by 5% of the default while playing; the new value is saved here.
 mnk_raw_look_scale = 0.003
 
 # Print the game's input poll rate to the log once per second.

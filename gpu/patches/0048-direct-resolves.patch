@@ -1,0 +1,997 @@
+diff --git a/include/rex/graphics/d3d12/render_target_cache.h b/include/rex/graphics/d3d12/render_target_cache.h
+index 79c48c2..ff77276 100644
+--- a/include/rex/graphics/d3d12/render_target_cache.h
++++ b/include/rex/graphics/d3d12/render_target_cache.h
+@@ -723,6 +723,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
+     kD24S8,
+     // Depth kD24FS8 to k_24_8_FLOAT.
+     kD24FS8,
++    // k_2_10_10_10 to k_2_10_10_10.
++    k2101010,
+     kCount,
+   };
+   static const char* const kNativeResolvePairNames[size_t(NativeResolvePair::kCount)];
+@@ -732,7 +734,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
+   // After DumpRenderTargets and MarkRangeAsResolved for the resolve, copies the resolved region
+   // from the source host render target into the texture cache textures viewing the destination
+   // that were up to date before the resolve, and marks them up to date.
+-  void WriteResolveToTextures(const draw_util::ResolveInfo& resolve_info,
++  // Returns whether a texture has taken the whole resolve as its entire content.
++  bool WriteResolveToTextures(const draw_util::ResolveInfo& resolve_info,
+                               D3D12TextureCache& texture_cache);
+   void CountNativeResolveFallback(NativeResolveFallback reason, uint64_t count = 1) {
+     native_resolve_fallbacks_[size_t(reason)] += count;
+diff --git a/include/rex/graphics/d3d12/texture_cache.h b/include/rex/graphics/d3d12/texture_cache.h
+index 4b7840a..8108d49 100644
+--- a/include/rex/graphics/d3d12/texture_cache.h
++++ b/include/rex/graphics/d3d12/texture_cache.h
+@@ -168,6 +168,8 @@ class D3D12TextureCache final : public TextureCache {
+     kSwapRedBlue,
+     // out.r = depth.
+     kDepthToRed,
++    // out = the bits of the guest 7e3 color.
++    k7e3Bits,
+     // CopyTextureRegion.
+     kCopy,
+   };
+@@ -189,6 +191,9 @@ class D3D12TextureCache final : public TextureCache {
+     uint32_t dest_y;
+     uint32_t width;
+     uint32_t height;
++    // The entire resolve is written, in one or more pieces, and covers this many pixels from the texture origin.
++    uint32_t whole_width = 0;
++    uint32_t whole_height = 0;
+     NativeResolveMode mode = NativeResolveMode::kCopy;
+     // kScale multiplier.
+     float scale = 1.0f;
+@@ -208,6 +213,8 @@ class D3D12TextureCache final : public TextureCache {
+   };
+   struct NativeResolveWriteCounts {
+     uint32_t written = 0;
++    // Of the written textures, those whose entire content the resolve is.
++    uint32_t whole = 0;
+     uint32_t incompatible = 0;
+     uint32_t not_up_to_date = 0;
+     uint32_t replacement = 0;
+@@ -221,6 +228,10 @@ class D3D12TextureCache final : public TextureCache {
+     // Written textures gpu_native_hook_example was applied to.
+     uint32_t hook_example = 0;
+   };
++  // gpu_native_resolves_only: notes a resolve to guest memory. key identifies it in every frame, whole is whether
++  // a host texture has taken all of it as its entire content. Returns whether the memory itself may be left as it
++  // is, because loads have not needed it for a while. The first load that does ends that for good for this key.
++  bool NoteResolveToMemory(uint32_t start, uint32_t length, uint64_t key, bool whole);
+   // Writes the rectangle into every texture at write.base_page that is a single-level unsigned 2D
+   // tiled texture with the format, pitch and endianness of the resolve, matching resolution
+   // scaling, and up to date before the resolve (CaptureUpToDateBeforeResolve), then marks those
+@@ -553,6 +564,19 @@ class D3D12TextureCache final : public TextureCache {
+   Microsoft::WRL::ComPtr<ID3D12RootSignature> native_resolve_root_signature_;
+   Microsoft::WRL::ComPtr<ID3D12PipelineState> native_resolve_pipeline_;
+ 
++  struct ResolveToMemory {
++    uint32_t start, end;
++    uint64_t key;
++    bool whole, skipped;
++  };
++  struct ResolveMemoryUse {
++    uint32_t unread = 0;
++    bool needed = false;
++  };
++  void NoteMemoryRead(uint32_t start, uint32_t length);
++  std::deque<ResolveToMemory> resolves_to_memory_;  // the newest last, without those overwritten entirely
++  std::unordered_map<uint64_t, ResolveMemoryUse> resolve_memory_use_;
++
+   // gpu_native_resolves: a texture just written by WriteNativeResolveToTextures, before it's
+   // marked up to date.
+   struct NativeResolveHookInfo {
+diff --git a/include/rex/graphics/flags.h b/include/rex/graphics/flags.h
+index b45a74b..509dbcf 100644
+--- a/include/rex/graphics/flags.h
++++ b/include/rex/graphics/flags.h
+@@ -47,6 +47,7 @@ REXCVAR_DECLARE(bool, mrt_edram_used_range_clamp_to_min);
+ REXCVAR_DECLARE(bool, direct_host_resolve);
+ REXCVAR_DECLARE(bool, gpu_native_surfaces);
+ REXCVAR_DECLARE(bool, gpu_native_resolves);
++REXCVAR_DECLARE(bool, gpu_native_resolves_only);
+ REXCVAR_DECLARE(bool, gpu_native_hook_example);
+ 
+ // GPU Textures
+diff --git a/include/rex/graphics/util/draw.h b/include/rex/graphics/util/draw.h
+index 87ebeda..106116f 100644
+--- a/include/rex/graphics/util/draw.h
++++ b/include/rex/graphics/util/draw.h
+@@ -516,6 +516,10 @@ struct ResolveInfo {
+   // copy_dest_coordinate_info.offset_x/y_div_8 - the origin of the copy
+   // destination - is relative to.
+   uint32_t copy_dest_base;
++  // The base in the register, and the 2D pixel copy_dest_base has been moved to from it.
++  uint32_t copy_dest_texture_base;
++  uint32_t copy_dest_base_x;
++  uint32_t copy_dest_base_y;
+   // Memory range that will potentially be modified by copying to the texture.
+   // copy_dest_extent_length may be zero if something is wrong with the
+   // destination, in this case, clearing may still be done, but copying must be
+diff --git a/src/graphics/d3d12/render_target_cache.cpp b/src/graphics/d3d12/render_target_cache.cpp
+index e319edc..c1fe2ab 100644
+--- a/src/graphics/d3d12/render_target_cache.cpp
++++ b/src/graphics/d3d12/render_target_cache.cpp
+@@ -1402,7 +1402,40 @@ bool D3D12RenderTargetCache::ResolveImpl(const memory::Memory& memory,
+         REXCVAR_GET(gpu_edram_scaled_guest_samples)) {
+       copy_shader_constants.dest_relative.edram_info.guest_samples = 1;
+     }
+-    if (copy_shader != draw_util::ResolveCopyShaderIndex::kUnknown) {
++    // gpu_native_resolves: the textures viewing the destination that are up to date now, or that the resolve
++    // overwrites entirely, get the resolved region copied into them on the host and are up to date after it.
++    const bool native_resolve =
++        copy_shader != draw_util::ResolveCopyShaderIndex::kUnknown &&
++        REXCVAR_GET(gpu_native_resolves) && REXCVAR_GET(gpu_native_surfaces) &&
++        GetPath() == Path::kHostRenderTargets && IsNativeResolveEligible(resolve_info);
++    bool memory_needed = true;
++    if (GetPath() == Path::kHostRenderTargets) {
++      bool whole = false;
++      if (native_resolve) {
++        // From the base, which may be before the extent start, for the textures at the base.
++        texture_cache.CaptureUpToDateBeforeResolve(
++            resolve_info.copy_dest_texture_base,
++            resolve_info.copy_dest_extent_start - resolve_info.copy_dest_texture_base +
++                resolve_info.copy_dest_extent_length);
++        texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
++                                          resolve_info.copy_dest_extent_length);
++        // Narrow ones are also read by DownscaleNarrowResolveToSharedMemory.
++        whole = WriteResolveToTextures(resolve_info, texture_cache) &&
++                resolve_info.coordinate_info.width_div_8 * 8 >= 256;
++      }
++      const uint64_t key = uint64_t(resolve_info.copy_dest_base) |
++                           (uint64_t(resolve_info.coordinate_info.width_div_8) << 32) |
++                           (uint64_t(resolve_info.height_div_8) << 43) |
++                           (uint64_t(resolve_info.copy_dest_info.copy_dest_format) << 54);
++      const bool unread = texture_cache.NoteResolveToMemory(
++          resolve_info.copy_dest_extent_start, resolve_info.copy_dest_extent_length, key, whole);
++      memory_needed = !(unread && REXCVAR_GET(gpu_native_resolves_only));
++    }
++    if (!memory_needed) {
++      written_address_out = resolve_info.copy_dest_extent_start;
++      written_length_out = resolve_info.copy_dest_extent_length;
++      copied = true;
++    } else if (copy_shader != draw_util::ResolveCopyShaderIndex::kUnknown) {
+       const draw_util::ResolveCopyShaderInfo& copy_shader_info =
+           draw_util::resolve_copy_shader_info[size_t(copy_shader)];
+       bool direct_resolved = false;
+@@ -1524,25 +1557,10 @@ bool D3D12RenderTargetCache::ResolveImpl(const memory::Memory& memory,
+             shared_memory.MarkUAVWritesCommitNeeded();
+           }
+ 
+-          // gpu_native_resolves: the textures viewing the destination that are up to date now
+-          // stay up to date if the resolved region is also copied into them on the host.
+-          const bool native_resolve = REXCVAR_GET(gpu_native_resolves) &&
+-                                      REXCVAR_GET(gpu_native_surfaces) &&
+-                                      GetPath() == Path::kHostRenderTargets &&
+-                                      IsNativeResolveEligible(resolve_info);
+-          if (native_resolve) {
+-            // From the base, which may be before the extent start, for the textures at the base.
+-            texture_cache.CaptureUpToDateBeforeResolve(
+-                resolve_info.copy_dest_base, resolve_info.copy_dest_extent_start -
+-                                                 resolve_info.copy_dest_base +
+-                                                 resolve_info.copy_dest_extent_length);
+-          }
+-
+           // Invalidate textures and mark the range as scaled if needed.
+-          texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
+-                                            resolve_info.copy_dest_extent_length);
+-          if (native_resolve) {
+-            WriteResolveToTextures(resolve_info, texture_cache);
++          if (!native_resolve) {
++            texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
++                                              resolve_info.copy_dest_extent_length);
+           }
+           written_address_out = resolve_info.copy_dest_extent_start;
+           written_length_out = resolve_info.copy_dest_extent_length;
+@@ -6063,6 +6081,7 @@ const char* const D3D12RenderTargetCache::kNativeResolvePairNames[size_t(
+     "0>6",
+     "d0>22",
+     "d1>23",
++    "2>7",
+ };
+ 
+ bool D3D12RenderTargetCache::IsNativeResolveEligible(const draw_util::ResolveInfo& resolve_info) {
+@@ -6082,7 +6101,8 @@ bool D3D12RenderTargetCache::IsNativeResolveEligible(const draw_util::ResolveInf
+              source_color_format != xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT) {
+     reason = NativeResolveFallback::kExpBias;
+   } else if (!is_depth && resolve_info.copy_dest_info.copy_dest_swap != 0 &&
+-             source_color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8) {
++             source_color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
++             source_color_format != xenos::ColorRenderTargetFormat::k_2_10_10_10) {
+     reason = NativeResolveFallback::kSwap;
+   } else {
+     return true;
+@@ -6092,9 +6112,9 @@ bool D3D12RenderTargetCache::IsNativeResolveEligible(const draw_util::ResolveInf
+   return false;
+ }
+ 
+-void D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo& resolve_info,
++bool D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo& resolve_info,
+                                                     D3D12TextureCache& texture_cache) {
+-  auto fallback = [this](NativeResolveFallback reason) {
++  auto fallback = [this, &resolve_info](NativeResolveFallback reason) {
+     CountNativeResolveFallback(reason);
+     ReportNativeResolves();
+   };
+@@ -6130,7 +6150,7 @@ void D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo
+       write.scale = 2.0f;
+     } else {
+       fallback(NativeResolveFallback::kDepth);
+-      return;
++      return false;
+     }
+     write.mode = D3D12TextureCache::NativeResolveMode::kDepthToRed;
+     write.dest_uav_format = DXGI_FORMAT_R32_FLOAT;
+@@ -6177,18 +6197,27 @@ void D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo
+         write.source_srv_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+         write.dest_uav_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+       }
++    } else if (source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10) {
++      pair = NativeResolvePair::k2101010;
++      texture_format = xenos::TextureFormat::k_2_10_10_10;
++      if (swap_red_blue || (fill_half_pixel_offset && !exp_bias)) {
++        write.mode = swap_red_blue ? D3D12TextureCache::NativeResolveMode::kSwapRedBlue
++                                   : D3D12TextureCache::NativeResolveMode::kScale;
++        write.source_srv_format = DXGI_FORMAT_R10G10B10A2_UNORM;
++        write.dest_uav_format = DXGI_FORMAT_R10G10B10A2_UNORM;
++      }
+     } else {
+       // Including k_16_16, which the guest stores with a different range than the host.
+       fallback(NativeResolveFallback::kSourceFormat);
+-      return;
++      return false;
+     }
+     if (exp_bias && write.mode != D3D12TextureCache::NativeResolveMode::kScale) {
+       fallback(NativeResolveFallback::kExpBias);
+-      return;
++      return false;
+     }
+     if (swap_red_blue && write.mode != D3D12TextureCache::NativeResolveMode::kSwapRedBlue) {
+       fallback(NativeResolveFallback::kSwap);
+-      return;
++      return false;
+     }
+     // A negative bias is applied the same way.
+     write.scale = std::ldexp(1.0f, exp_bias);
+@@ -6197,24 +6226,21 @@ void D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo
+   // For depth, ResolveInfo has replaced the destination format with k_24_8 or k_24_8_FLOAT.
+   if (uint32_t(resolve_info.copy_dest_info.copy_dest_format) != uint32_t(texture_format)) {
+     fallback(NativeResolveFallback::kDestFormat);
+-    return;
++    return false;
+   }
+   if (resolve_info.copy_dest_info.copy_dest_array) {
+     fallback(NativeResolveFallback::kDestArray);
+-    return;
++    return false;
+   }
+-  // The destination offsets are relative to the texture base only if the base hasn't been moved
+-  // closer to a far resolve origin.
+-  if (resolve_info.copy_dest_base != register_file()[XE_GPU_REG_RB_COPY_DEST_BASE] ||
+-      (resolve_info.copy_dest_base & 0xFFF) != 0) {
++  if ((resolve_info.copy_dest_texture_base & 0xFFF) != 0) {
+     fallback(NativeResolveFallback::kDestBaseAdjusted);
+-    return;
++    return false;
+   }
+   // Endian128 and Endian share the values of the swaps both have.
+   const uint32_t dest_endian = uint32_t(resolve_info.copy_dest_info.copy_dest_endian);
+   if (dest_endian > uint32_t(xenos::Endian::k16in32)) {
+     fallback(NativeResolveFallback::kEndian);
+-    return;
++    return false;
+   }
+   // The resolve shaders replicate the first surely covered host column / row (scale / 2) into the
+   // half-pixel offset gap before it with resolution scaling, so does native_resolve_cs. Copied
+@@ -6223,13 +6249,13 @@ void D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo
+   if (fill_half_pixel_offset) {
+     if (write.mode == D3D12TextureCache::NativeResolveMode::kCopy) {
+       fallback(NativeResolveFallback::kHalfPixelFill);
+-      return;
++      return false;
+     }
+     write.fill_x = resolve_info.coordinate_info.draw_resolution_scale_x >> 1;
+     write.fill_y = resolve_info.coordinate_info.draw_resolution_scale_y >> 1;
+   }
+ 
+-  // The single render target owning the whole resolve area, as dumped by DumpRenderTargets.
++  // The render targets owning the resolve area, as dumped by DumpRenderTargets.
+   uint32_t dump_base;
+   uint32_t dump_row_length_used;
+   uint32_t dump_rows;
+@@ -6237,85 +6263,160 @@ void D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo
+   GetResolveCopyEdramTileSpan(resolve_info, dump_base, dump_row_length_used, dump_rows, dump_pitch);
+   GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,
+                                  dump_rectangles_);
+-  if (dump_rectangles_.empty()) {
++  if (dump_rectangles_.empty() || !dump_pitch) {
+     fallback(NativeResolveFallback::kNoSource);
+-    return;
++    return false;
+   }
+-  if (dump_rectangles_.size() != 1) {
+-    fallback(NativeResolveFallback::kMultipleSources);
+-    return;
++  if (!is_depth && !swap_red_blue && !exp_bias && dump_rectangles_.front().render_target &&
++      source_resource_format == uint32_t(xenos::ColorRenderTargetFormat::k_2_10_10_10) &&
++      !dump_rectangles_.front().render_target->key().is_depth &&
++      dump_rectangles_.front().render_target->key().resource_format ==
++          uint32_t(xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT)) {
++    // Drawn as floating-point, resolved as its bits.
++    source_resource_format = uint32_t(xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT);
++    write.mode = D3D12TextureCache::NativeResolveMode::k7e3Bits;
++    write.source_srv_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
++    write.dest_uav_format = DXGI_FORMAT_R10G10B10A2_UNORM;
++  }
++
++  // The part of the resolve in every render target. The resolve origin is within the first tile of the span.
++  const uint32_t tile_width_pixels =
++      xenos::kEdramTileWidthSamples >> uint32_t(edram_info.format_is_64bpp);
++  const uint32_t origin_x = resolve_info.coordinate_info.edram_offset_x_div_8 << 3;
++  const uint32_t origin_y = resolve_info.coordinate_info.edram_offset_y_div_8 << 3;
++  const uint32_t width = resolve_info.coordinate_info.width_div_8 << 3;
++  const uint32_t height = resolve_info.height_div_8 << 3;
++  // With gpu_native_surfaces, 12-bit like the render target key's base.
++  const uint32_t resolve_base_tiles = GetResolveCopyEdramBaseTiles(resolve_info);
++  struct Piece {
++    D3D12RenderTarget* render_target;
++    uint32_t source_x, source_y;
++    uint32_t x, y, width, height;  // relative to the resolve
++  };
++  std::vector<Piece> pieces;
++  uint64_t covered = 0;
++  for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
++    if (!rectangle.render_target) {
++      fallback(NativeResolveFallback::kNoSource);
++      return false;
++    }
++    auto& render_target = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
++    const RenderTargetKey rt_key = render_target.key();
++    if (rt_key.is_depth != is_depth) {
++      // The game resolves more than it has drawn (Judgment: 1280x720 with only the upper 384 lines drawn), and the
++      // rest of the area still belongs to the last depth or color buffer. As the other kind of data that is noise
++      // nothing can show, so it is left out.
++      continue;
++    }
++    if (rt_key.resource_format != source_resource_format) {
++      fallback(NativeResolveFallback::kSourceFormat);
++      return false;
++    }
++    if (rt_key.msaa_samples != xenos::MsaaSamples::k1X) {
++      fallback(NativeResolveFallback::kMsaa);
++      return false;
++    }
++    // Tiles are laid out with the same pitch in the resolve and in the render target.
++    const uint32_t rt_pitch_tiles = rt_key.GetPitchTiles();
++    if (!rt_pitch_tiles || rt_pitch_tiles != edram_info.pitch_tiles || rt_pitch_tiles != dump_pitch) {
++      fallback(NativeResolveFallback::kSourcePlacement);
++      return false;
++    }
++    ResolveCopyDumpRectangle::Dispatch spans[ResolveCopyDumpRectangle::kMaxDispatches];
++    const uint32_t span_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, spans);
++    for (uint32_t i = 0; i < span_count; ++i) {
++      const uint32_t first_tile = resolve_base_tiles + spans[i].offset;
++      if (first_tile < rt_key.base_tiles) {
++        fallback(NativeResolveFallback::kSourcePlacement);
++        return false;
++      }
++      const uint32_t span_x = (spans[i].offset % dump_pitch) * tile_width_pixels;
++      const uint32_t span_y = (spans[i].offset / dump_pitch) * xenos::kEdramTileHeightSamples;
++      const uint32_t x0 = std::max(span_x, origin_x), y0 = std::max(span_y, origin_y);
++      const uint32_t x1 =
++          std::min(span_x + spans[i].width_tiles * tile_width_pixels, origin_x + width);
++      const uint32_t y1 =
++          std::min(span_y + spans[i].height_tiles * xenos::kEdramTileHeightSamples, origin_y + height);
++      if (x0 >= x1 || y0 >= y1) {
++        continue;
++      }
++      const uint32_t rt_tile = first_tile - rt_key.base_tiles;
++      Piece piece;
++      piece.render_target = &render_target;
++      piece.source_x = (rt_tile % rt_pitch_tiles) * tile_width_pixels + (x0 - span_x);
++      piece.source_y = (rt_tile / rt_pitch_tiles) * xenos::kEdramTileHeightSamples + (y0 - span_y);
++      piece.x = x0 - origin_x;
++      piece.y = y0 - origin_y;
++      piece.width = x1 - x0;
++      piece.height = y1 - y0;
++      if (piece.source_x + piece.width > rt_key.GetWidth() ||
++          piece.source_y + piece.height >
++              GetRenderTargetHeight(rt_key.pitch_tiles_at_32bpp, rt_key.msaa_samples)) {
++        fallback(NativeResolveFallback::kSourcePlacement);
++        return false;
++      }
++      covered += uint64_t(piece.width) * piece.height;
++      pieces.push_back(piece);
++    }
+   }
+-  const ResolveCopyDumpRectangle& rectangle = dump_rectangles_.front();
+-  if (!rectangle.render_target) {
+-    fallback(NativeResolveFallback::kNoSource);
+-    return;
++  uint64_t area = uint64_t(width) * height;
++  if (std::any_of(dump_rectangles_.begin(), dump_rectangles_.end(), [is_depth](const auto& rectangle) {
++        return rectangle.render_target->key().is_depth != is_depth;
++      })) {
++    area = area / 2;
+   }
+-  if (rectangle.row_first != 0 || rectangle.rows != dump_rows || rectangle.row_first_start != 0 ||
+-      rectangle.row_last_end != dump_row_length_used) {
++  if (!area || covered < area) {
+     fallback(NativeResolveFallback::kPartialSource);
+-    return;
+-  }
+-  auto& render_target = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
+-  const RenderTargetKey rt_key = render_target.key();
+-  if (rt_key.is_depth != is_depth || rt_key.resource_format != source_resource_format) {
+-    fallback(NativeResolveFallback::kSourceFormat);
+-    return;
++    return false;
+   }
+-  if (rt_key.msaa_samples != xenos::MsaaSamples::k1X) {
+-    fallback(NativeResolveFallback::kMsaa);
+-    return;
++  // The first covered column and row are replicated from the piece they are in only.
++  if (write.fill_x || write.fill_y) {
++    for (const Piece& piece : pieces) {
++      if ((!piece.x && piece.width < 8) || (!piece.y && piece.height < 8)) {
++        fallback(NativeResolveFallback::kHalfPixelFill);
++        return false;
++      }
++    }
+   }
+ 
+-  // The resolve origin in the render target: the resolve EDRAM base tile relative to the render
+-  // target's, laid out with the same pitch, plus the offset within that tile.
+-  const uint32_t rt_pitch_tiles = rt_key.GetPitchTiles();
+-  // With gpu_native_surfaces, 12-bit like the render target key's base.
+-  const uint32_t resolve_base_tiles = GetResolveCopyEdramBaseTiles(resolve_info);
+-  if (!rt_pitch_tiles || rt_pitch_tiles != edram_info.pitch_tiles ||
+-      resolve_base_tiles < rt_key.base_tiles) {
+-    fallback(NativeResolveFallback::kSourcePlacement);
+-    return;
+-  }
+-  const uint32_t rt_offset_tiles = resolve_base_tiles - rt_key.base_tiles;
+-  const uint32_t tile_width_pixels = xenos::kEdramTileWidthSamples >> uint32_t(rt_key.Is64bpp());
+-  const uint32_t width = resolve_info.coordinate_info.width_div_8 << 3;
+-  const uint32_t height = resolve_info.height_div_8 << 3;
+-  write.source_x = (rt_offset_tiles % rt_pitch_tiles) * tile_width_pixels +
+-                   (resolve_info.coordinate_info.edram_offset_x_div_8 << 3);
+-  write.source_y = (rt_offset_tiles / rt_pitch_tiles) * xenos::kEdramTileHeightSamples +
+-                   (resolve_info.coordinate_info.edram_offset_y_div_8 << 3);
+-  if (!width || !height || write.source_x + width > rt_key.GetWidth() ||
+-      write.source_y + height >
+-          GetRenderTargetHeight(rt_key.pitch_tiles_at_32bpp, rt_key.msaa_samples)) {
+-    fallback(NativeResolveFallback::kSourcePlacement);
+-    return;
+-  }
+-  write.base_page = (resolve_info.copy_dest_base & 0x1FFFFFFF) >> 12;
++  write.base_page = (resolve_info.copy_dest_texture_base & 0x1FFFFFFF) >> 12;
+   write.format = texture_format;
+   // TextureKey::pitch is the fetch constant pitch, in 32-texel units like the aligned resolve one.
+   write.pitch = resolve_info.copy_dest_coordinate_info.pitch_aligned_div_32;
+   write.endianness = xenos::Endian(dest_endian);
+-  write.source = render_target.resource();
+-  write.dest_x = resolve_info.copy_dest_coordinate_info.offset_x_div_8 << 3;
+-  write.dest_y = resolve_info.copy_dest_coordinate_info.offset_y_div_8 << 3;
+-  write.width = width;
+-  write.height = height;
+-  if (is_depth) {
+-    write.source_srv = render_target.descriptor_srv().GetHandle();
+-  }
+-
+-  // DumpRenderTargets has left the render target in this state.
+-  const D3D12_RESOURCE_STATES rt_state_before =
+-      render_target.SetResourceState(D3D12_RESOURCE_STATE_COPY_SOURCE);
+-  D3D12_RESOURCE_STATES rt_state = rt_state_before;
++  const uint32_t dest_x = resolve_info.copy_dest_base_x +
++                          (resolve_info.copy_dest_coordinate_info.offset_x_div_8 << 3);
++  const uint32_t dest_y = resolve_info.copy_dest_base_y +
++                          (resolve_info.copy_dest_coordinate_info.offset_y_div_8 << 3);
++  if (!dest_x && !dest_y) {
++    write.whole_width = width;
++    write.whole_height = height;
++  }
++  const uint32_t fill_x = write.fill_x, fill_y = write.fill_y;
+   D3D12TextureCache::NativeResolveWriteCounts counts;
+-  texture_cache.WriteNativeResolveToTextures(write, rt_state, counts);
+-  command_processor_.PushTransitionBarrier(render_target.resource(), rt_state, rt_state_before);
+-  // On its own: otherwise the next draw's barrier for this render target joins the same batch, two
+-  // transitions of one subresource in one ResourceBarrier call (D3D12 debug layer warning 1008).
+-  command_processor_.SubmitBarriers();
+-  render_target.SetResourceState(rt_state_before);
+-
++  for (const Piece& piece : pieces) {
++    write.source = piece.render_target->resource();
++    write.source_x = piece.source_x;
++    write.source_y = piece.source_y;
++    write.dest_x = dest_x + piece.x;
++    write.dest_y = dest_y + piece.y;
++    write.width = piece.width;
++    write.height = piece.height;
++    write.fill_x = piece.x ? 0 : fill_x;
++    write.fill_y = piece.y ? 0 : fill_y;
++    if (is_depth) {
++      write.source_srv = piece.render_target->descriptor_srv().GetHandle();
++    }
++    const D3D12_RESOURCE_STATES rt_state_before =
++        piece.render_target->SetResourceState(D3D12_RESOURCE_STATE_COPY_SOURCE);
++    D3D12_RESOURCE_STATES rt_state = rt_state_before;
++    texture_cache.WriteNativeResolveToTextures(write, rt_state, counts);
++    command_processor_.PushTransitionBarrier(write.source, rt_state, rt_state_before);
++    // On its own: otherwise the next draw's barrier for this render target joins the same batch, two
++    // transitions of one subresource in one ResourceBarrier call (D3D12 debug layer warning 1008).
++    command_processor_.SubmitBarriers();
++    piece.render_target->SetResourceState(rt_state_before);
++  }
+   native_resolve_written_ += counts.written;
+   native_resolve_written_pairs_[size_t(pair)] += counts.written;
+   native_resolve_hook_example_ += counts.hook_example;
+@@ -6327,6 +6428,7 @@ void D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo
+   CountNativeResolveFallback(NativeResolveFallback::kNoPipeline, counts.no_pipeline);
+   CountNativeResolveFallback(NativeResolveFallback::kDescriptors, counts.descriptors);
+   ReportNativeResolves();
++  return counts.whole != 0;
+ }
+ 
+ void D3D12RenderTargetCache::ReportNativeResolves() {
+diff --git a/src/graphics/d3d12/texture_cache.cpp b/src/graphics/d3d12/texture_cache.cpp
+index f845b86..9f694e7 100644
+--- a/src/graphics/d3d12/texture_cache.cpp
++++ b/src/graphics/d3d12/texture_cache.cpp
+@@ -1469,6 +1469,44 @@ void D3D12TextureCache::TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATE
+                                            new_state);
+ }
+ 
++bool D3D12TextureCache::NoteResolveToMemory(uint32_t start, uint32_t length, uint64_t key, bool whole) {
++  start &= 0x1FFFFFFF;
++  const uint32_t end = start + length;
++  std::erase_if(resolves_to_memory_,
++                [&](const ResolveToMemory& r) { return r.start >= start && r.end <= end; });
++  if (resolves_to_memory_.size() >= 512) {
++    resolves_to_memory_.pop_front();
++  }
++  ResolveMemoryUse& use = resolve_memory_use_[key];
++  use.unread = whole ? use.unread + 1 : 0;
++  constexpr uint32_t kUnreadEnough = 60;
++  const bool skip = whole && !use.needed && use.unread > kUnreadEnough;
++  resolves_to_memory_.push_back({start, end, key, whole, skip});
++  return skip;
++}
++
++void D3D12TextureCache::NoteMemoryRead(uint32_t start, uint32_t length) {
++  start &= 0x1FFFFFFF;
++  const uint32_t end = start + length;
++  for (auto r = resolves_to_memory_.rbegin(); r != resolves_to_memory_.rend(); ++r) {
++    if (r->start >= end || r->end <= start) {
++      continue;
++    }
++    if (r->whole) {
++      ResolveMemoryUse& use = resolve_memory_use_[r->key];
++      if (r->skipped && !use.needed) {
++        REXGPU_INFO("Resolve to {:08X}-{:08X} is read from memory after all, copying it from now on", r->start,
++                    r->end);
++        use.needed = true;
++      }
++      use.unread = 0;
++    }
++    if (r->start <= start && r->end >= end) {
++      break;  // whatever is older is not visible
++    }
++  }
++}
++
+ void D3D12TextureCache::WriteNativeResolveToTextures(const NativeResolveWrite& write,
+                                                      D3D12_RESOURCE_STATES& source_state,
+                                                      NativeResolveWriteCounts& counts) {
+@@ -1488,7 +1526,10 @@ void D3D12TextureCache::WriteNativeResolveToTextures(const NativeResolveWrite& w
+       ++counts.incompatible;
+       return;
+     }
+-    if (!texture.base_up_to_date_before_resolve()) {
++    // Overwritten entirely, so what it had before does not matter.
++    const bool whole =
++        write.whole_width >= key.GetWidth() && write.whole_height >= key.GetHeight();
++    if (!whole && !texture.base_up_to_date_before_resolve()) {
+       ++counts.not_up_to_date;
+       return;
+     }
+@@ -1591,6 +1632,7 @@ void D3D12TextureCache::WriteNativeResolveToTextures(const NativeResolveWrite& w
+       ApplyNativeResolveHooks(d3d12_texture, hook_info, counts);
+       MakeTextureUpToDateAndWatch(texture);
+       ++counts.written;
++    counts.whole += whole;
+       return;
+     }
+ 
+@@ -1635,6 +1677,7 @@ void D3D12TextureCache::WriteNativeResolveToTextures(const NativeResolveWrite& w
+     ApplyNativeResolveHooks(d3d12_texture, hook_info, counts);
+     MakeTextureUpToDateAndWatch(texture);
+     ++counts.written;
++    counts.whole += whole;
+   });
+ }
+ 
+@@ -1920,6 +1963,7 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
+       (key.format == xenos::TextureFormat::k_16_16_FLOAT ||
+        key.format == xenos::TextureFormat::k_16_16_16_16_FLOAT ||
+        key.format == xenos::TextureFormat::k_8_8_8_8 ||
++       key.format == xenos::TextureFormat::k_2_10_10_10 ||
+        key.format == xenos::TextureFormat::k_24_8 ||
+        key.format == xenos::TextureFormat::k_24_8_FLOAT)) {
+     // Native resolve destinations written by native_resolve_cs (WriteNativeResolveToTextures).
+@@ -1951,6 +1995,9 @@ bool D3D12TextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
+   if (load_shader == kLoadShaderIndexUnknown) {
+     return false;
+   }
++  if (load_base && !resolves_to_memory_.empty()) {
++    NoteMemoryRead(texture_key.base_page << 12, texture.GetGuestBaseSize());
++  }
+   bool texture_resolution_scaled = texture_key.scaled_resolve;
+   ID3D12PipelineState* pipeline = texture_resolution_scaled
+                                       ? load_pipelines_scaled_[load_shader].Get()
+diff --git a/src/graphics/pipeline/render_target/cache.cpp b/src/graphics/pipeline/render_target/cache.cpp
+index 4d59e5a..afd9fa8 100644
+--- a/src/graphics/pipeline/render_target/cache.cpp
++++ b/src/graphics/pipeline/render_target/cache.cpp
+@@ -59,6 +59,11 @@ REXCVAR_DEFINE_BOOL(gpu_native_resolves, false, "GPU",
+                     "destination, keeping them up to date (needs gpu_native_surfaces)")
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+ 
++REXCVAR_DEFINE_BOOL(gpu_native_resolves_only, true, "GPU",
++                    "With gpu_native_resolves, leave out the copy to the console's memory when a texture has "
++                    "taken the whole result and nothing has read that memory for 60 results in a row")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(gpu_native_hook_example, false, "GPU",
+                     "Native renderer, phase 5 example hook: desaturates the HDR scene colour "
+                     "(k_16_16_16_16_FLOAT textures written by a native resolve with a negative "
+diff --git a/src/graphics/shaders/bytecode/d3d12_5_1/native_resolve_cs.h b/src/graphics/shaders/bytecode/d3d12_5_1/native_resolve_cs.h
+index ad9eda4..a1287bd 100644
+--- a/src/graphics/shaders/bytecode/d3d12_5_1/native_resolve_cs.h
++++ b/src/graphics/shaders/bytecode/d3d12_5_1/native_resolve_cs.h
+@@ -45,7 +45,7 @@ dcl_constantbuffer CB0[0:0][3], immediateIndexed, space=0
+ dcl_resource_texture2d (float,float,float,float) T0[0:0], space=0
+ dcl_uav_typed_texture2d (float,float,float,float) U0[0:0], space=0
+ dcl_input vThreadID.xy
+-dcl_temps 2
++dcl_temps 4
+ dcl_thread_group 8, 8, 1
+ uge r0.xy, vThreadID.xyxx, CB0[0][1].zwzz
+ or r0.x, r0.y, r0.x
+@@ -63,26 +63,47 @@ if_z r1.x
+     mul r0.x, r0.z, CB0[0][0].y
+     mov r0.yzw, l(0,0,0,0)
+   else 
+-    mul r0.xyzw, r0.zyxw, CB0[0][0].yyyy
++    ieq r1.x, CB0[0][0].x, l(3)
++    if_nz r1.x
++      max r1.xyz, r0.zyxz, l(0.000000, 0.000000, 0.000000, 0.000000)
++      min r1.xyz, r1.xyzx, l(31.875000, 31.875000, 31.875000, 0.000000)
++      ushr r2.xyz, r1.xyzx, l(23, 23, 23, 0)
++      iadd r2.xyz, -r2.xyzx, l(125, 125, 125, 0)
++      umin r2.xyz, r2.xyzx, l(24, 24, 24, 0)
++      bfi r3.xyz, l(23, 23, 23, 0), l(0, 0, 0, 0), r1.xyzx, l(0x00800000, 0x00800000, 0x00800000, 0)
++      ushr r2.xyz, r3.xyzx, r2.xyzx
++      ult r3.xyz, r1.xyzx, l(0x3e800000, 0x3e800000, 0x3e800000, 0)
++      iadd r1.xyz, r1.xyzx, l(0xc2000000, 0xc2000000, 0xc2000000, 0)
++      movc r1.xyz, r3.xyzx, r2.xyzx, r1.xyzx
++      iadd r2.xyz, r1.xyzx, l(0x00007fff, 0x00007fff, 0x00007fff, 0)
++      ubfe r1.xyz, l(1, 1, 1, 0), l(16, 16, 16, 0), r1.xyzx
++      iadd r1.xyz, r1.xyzx, r2.xyzx
++      ubfe r1.xyz, l(10, 10, 10, 0), l(16, 16, 16, 0), r1.xyzx
++      utof r1.xyz, r1.xyzx
++      mul r0.xyz, r1.xyzx, l(0.000978, 0.000978, 0.000978, 0.000000)
++      mov_sat r0.w, r0.w
++    else 
++      mul r0.xyzw, r0.zyxw, CB0[0][0].yyyy
++    endif 
+   endif 
+ endif 
+ iadd r1.xyzw, vThreadID.xyyy, CB0[0][1].xyyy
+ store_uav_typed U0[0].xyzw, r1.xyzw, r0.xyzw
+ ret 
+-// Approximately 22 instruction slots used
++// Approximately 43 instruction slots used
+ #endif
+ 
+ const BYTE native_resolve_cs[] =
+ {
+-     68,  88,  66,  67, 225,  91, 
+-    154,  14,  25,  67,  26, 142, 
+-    119, 164, 243,  98, 178, 133, 
+-     79, 100,   1,   0,   0,   0, 
+-    232,   6,   0,   0,   5,   0, 
++     68,  88,  66,  67,  31, 131, 
++     54,  43,   6,  33,  18, 108, 
++     99, 239,  20,  79,  62, 193, 
++    248,  51,   1,   0,   0,   0, 
++    216,   9,   0,   0,   5,   0, 
+       0,   0,  52,   0,   0,   0, 
+     184,   3,   0,   0, 200,   3, 
+       0,   0, 216,   3,   0,   0, 
+-     76,   6,   0,   0,  82,  68, 
++     60,   9,   0,   0,  82,  68, 
+      69,  70, 124,   3,   0,   0, 
+       1,   0,   0,   0,   0,   1, 
+       0,   0,   3,   0,   0,   0, 
+@@ -238,9 +259,9 @@ const BYTE native_resolve_cs[] =
+       0,   0,  79,  83,  71,  78, 
+       8,   0,   0,   0,   0,   0, 
+       0,   0,   8,   0,   0,   0, 
+-     83,  72,  69,  88, 108,   2, 
++     83,  72,  69,  88,  92,   5, 
+       0,   0,  81,   0,   5,   0, 
+-    155,   0,   0,   0, 106,   8, 
++     87,   1,   0,   0, 106,   8, 
+       0,   1,  89,   0,   0,   7, 
+      70, 142,  48,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+@@ -257,7 +278,7 @@ const BYTE native_resolve_cs[] =
+      85,  85,   0,   0,   0,   0, 
+       0,   0,  95,   0,   0,   2, 
+      50,   0,   2,   0, 104,   0, 
+-      0,   2,   2,   0,   0,   0, 
++      0,   2,   4,   0,   0,   0, 
+     155,   0,   0,   4,   8,   0, 
+       0,   0,   8,   0,   0,   0, 
+       1,   0,   0,   0,  80,   0, 
+@@ -324,41 +345,166 @@ const BYTE native_resolve_cs[] =
+       0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+       0,   0,  18,   0,   0,   1, 
+-     56,   0,   0,   9, 242,   0, 
+-     16,   0,   0,   0,   0,   0, 
+-    102,  12,  16,   0,   0,   0, 
+-      0,   0,  86, 133,  48,   0, 
++     32,   0,   0,   9,  18,   0, 
++     16,   0,   1,   0,   0,   0, 
++     10, 128,  48,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
++      0,   0,   0,   0,   1,  64, 
++      0,   0,   3,   0,   0,   0, 
++     31,   0,   4,   3,  10,   0, 
++     16,   0,   1,   0,   0,   0, 
++     52,   0,   0,  10, 114,   0, 
++     16,   0,   1,   0,   0,   0, 
++    102,   8,  16,   0,   0,   0, 
++      0,   0,   2,  64,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+-     21,   0,   0,   1,  21,   0, 
+-      0,   1,  30,   0,   0,   8, 
+-    242,   0,  16,   0,   1,   0, 
+-      0,   0,  70,   5,   2,   0, 
+-     70, 133,  48,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+-      1,   0,   0,   0, 164,   0, 
+-      0,   8, 242, 224,  33,   0, 
++      0,   0,   0,   0,  51,   0, 
++      0,  10, 114,   0,  16,   0, 
++      1,   0,   0,   0,  70,   2, 
++     16,   0,   1,   0,   0,   0, 
++      2,  64,   0,   0,   0,   0, 
++    255,  65,   0,   0, 255,  65, 
++      0,   0, 255,  65,   0,   0, 
++      0,   0,  85,   0,   0,  10, 
++    114,   0,  16,   0,   2,   0, 
++      0,   0,  70,   2,  16,   0, 
++      1,   0,   0,   0,   2,  64, 
++      0,   0,  23,   0,   0,   0, 
++     23,   0,   0,   0,  23,   0, 
++      0,   0,   0,   0,   0,   0, 
++     30,   0,   0,  11, 114,   0, 
++     16,   0,   2,   0,   0,   0, 
++     70,   2,  16, 128,  65,   0, 
++      0,   0,   2,   0,   0,   0, 
++      2,  64,   0,   0, 125,   0, 
++      0,   0, 125,   0,   0,   0, 
++    125,   0,   0,   0,   0,   0, 
++      0,   0,  84,   0,   0,  10, 
++    114,   0,  16,   0,   2,   0, 
++      0,   0,  70,   2,  16,   0, 
++      2,   0,   0,   0,   2,  64, 
++      0,   0,  24,   0,   0,   0, 
++     24,   0,   0,   0,  24,   0, 
++      0,   0,   0,   0,   0,   0, 
++    140,   0,   0,  20, 114,   0, 
++     16,   0,   3,   0,   0,   0, 
++      2,  64,   0,   0,  23,   0, 
++      0,   0,  23,   0,   0,   0, 
++     23,   0,   0,   0,   0,   0, 
++      0,   0,   2,  64,   0,   0, 
++      0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+-      0,   0,  70,  14,  16,   0, 
+-      1,   0,   0,   0,  70,  14, 
++      0,   0,   0,   0,  70,   2, 
++     16,   0,   1,   0,   0,   0, 
++      2,  64,   0,   0,   0,   0, 
++    128,   0,   0,   0, 128,   0, 
++      0,   0, 128,   0,   0,   0, 
++      0,   0,  85,   0,   0,   7, 
++    114,   0,  16,   0,   2,   0, 
++      0,   0,  70,   2,  16,   0, 
++      3,   0,   0,   0,  70,   2, 
++     16,   0,   2,   0,   0,   0, 
++     79,   0,   0,  10, 114,   0, 
++     16,   0,   3,   0,   0,   0, 
++     70,   2,  16,   0,   1,   0, 
++      0,   0,   2,  64,   0,   0, 
++      0,   0, 128,  62,   0,   0, 
++    128,  62,   0,   0, 128,  62, 
++      0,   0,   0,   0,  30,   0, 
++      0,  10, 114,   0,  16,   0, 
++      1,   0,   0,   0,  70,   2, 
++     16,   0,   1,   0,   0,   0, 
++      2,  64,   0,   0,   0,   0, 
++      0, 194,   0,   0,   0, 194, 
++      0,   0,   0, 194,   0,   0, 
++      0,   0,  55,   0,   0,   9, 
++    114,   0,  16,   0,   1,   0, 
++      0,   0,  70,   2,  16,   0, 
++      3,   0,   0,   0,  70,   2, 
++     16,   0,   2,   0,   0,   0, 
++     70,   2,  16,   0,   1,   0, 
++      0,   0,  30,   0,   0,  10, 
++    114,   0,  16,   0,   2,   0, 
++      0,   0,  70,   2,  16,   0, 
++      1,   0,   0,   0,   2,  64, 
++      0,   0, 255, 127,   0,   0, 
++    255, 127,   0,   0, 255, 127, 
++      0,   0,   0,   0,   0,   0, 
++    138,   0,   0,  15, 114,   0, 
++     16,   0,   1,   0,   0,   0, 
++      2,  64,   0,   0,   1,   0, 
++      0,   0,   1,   0,   0,   0, 
++      1,   0,   0,   0,   0,   0, 
++      0,   0,   2,  64,   0,   0, 
++     16,   0,   0,   0,  16,   0, 
++      0,   0,  16,   0,   0,   0, 
++      0,   0,   0,   0,  70,   2, 
++     16,   0,   1,   0,   0,   0, 
++     30,   0,   0,   7, 114,   0, 
++     16,   0,   1,   0,   0,   0, 
++     70,   2,  16,   0,   1,   0, 
++      0,   0,  70,   2,  16,   0, 
++      2,   0,   0,   0, 138,   0, 
++      0,  15, 114,   0,  16,   0, 
++      1,   0,   0,   0,   2,  64, 
++      0,   0,  10,   0,   0,   0, 
++     10,   0,   0,   0,  10,   0, 
++      0,   0,   0,   0,   0,   0, 
++      2,  64,   0,   0,  16,   0, 
++      0,   0,  16,   0,   0,   0, 
++     16,   0,   0,   0,   0,   0, 
++      0,   0,  70,   2,  16,   0, 
++      1,   0,   0,   0,  86,   0, 
++      0,   5, 114,   0,  16,   0, 
++      1,   0,   0,   0,  70,   2, 
++     16,   0,   1,   0,   0,   0, 
++     56,   0,   0,  10, 114,   0, 
++     16,   0,   0,   0,   0,   0, 
++     70,   2,  16,   0,   1,   0, 
++      0,   0,   2,  64,   0,   0, 
++      8,  32, 128,  58,   8,  32, 
++    128,  58,   8,  32, 128,  58, 
++      0,   0,   0,   0,  54,  32, 
++      0,   5, 130,   0,  16,   0, 
++      0,   0,   0,   0,  58,   0, 
+      16,   0,   0,   0,   0,   0, 
+-     62,   0,   0,   1,  83,  84, 
+-     65,  84, 148,   0,   0,   0, 
+-     22,   0,   0,   0,   2,   0, 
++     18,   0,   0,   1,  56,   0, 
++      0,   9, 242,   0,  16,   0, 
++      0,   0,   0,   0, 102,  12, 
++     16,   0,   0,   0,   0,   0, 
++     86, 133,  48,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+-      1,   0,   0,   0,   2,   0, 
+-      0,   0,   4,   0,   0,   0, 
+-      3,   0,   0,   0,   3,   0, 
+-      0,   0,   3,   0,   0,   0, 
++      0,   0,   0,   0,  21,   0, 
++      0,   1,  21,   0,   0,   1, 
++     21,   0,   0,   1,  30,   0, 
++      0,   8, 242,   0,  16,   0, 
++      1,   0,   0,   0,  70,   5, 
++      2,   0,  70, 133,  48,   0, 
+       0,   0,   0,   0,   0,   0, 
++      0,   0,   1,   0,   0,   0, 
++    164,   0,   0,   8, 242, 224, 
++     33,   0,   0,   0,   0,   0, 
++      0,   0,   0,   0,  70,  14, 
++     16,   0,   1,   0,   0,   0, 
++     70,  14,  16,   0,   0,   0, 
++      0,   0,  62,   0,   0,   1, 
++     83,  84,  65,  84, 148,   0, 
++      0,   0,  43,   0,   0,   0, 
++      4,   0,   0,   0,   0,   0, 
++      0,   0,   1,   0,   0,   0, 
++      5,   0,   0,   0,   9,   0, 
++      0,   0,   7,   0,   0,   0, 
++      4,   0,   0,   0,   4,   0, 
+       0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+-      1,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+-      0,   0,   0,   0,   2,   0, 
++      0,   0,   1,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
++      3,   0,   0,   0,   1,   0, 
++      0,   0,   1,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+@@ -368,5 +514,5 @@ const BYTE native_resolve_cs[] =
+       0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+       0,   0,   0,   0,   0,   0, 
+-      1,   0,   0,   0
++      0,   0,   1,   0,   0,   0
+ };
+diff --git a/src/graphics/shaders/native_resolve.cs.hlsl b/src/graphics/shaders/native_resolve.cs.hlsl
+index 297693e..3665f9a 100644
+--- a/src/graphics/shaders/native_resolve.cs.hlsl
++++ b/src/graphics/shaders/native_resolve.cs.hlsl
+@@ -16,6 +16,8 @@
+ // 0 - out = in * xe_native_resolve_scale (exponent bias of float formats).
+ // 1 - out = in.bgra (red and blue swapped).
+ // 2 - out.r = depth * xe_native_resolve_scale (the source SRV returns the depth in the red component).
++// 3 - out = the bits of the guest's 7e3 floating-point color, for a render target drawn as
++//     k_2_10_10_10_FLOAT and resolved as k_2_10_10_10 (the game decodes them itself).
+ //
+ // xe_native_resolve_fill is the number of host pixel columns and rows at the
+ // left and the top of the rectangle that are taken from the first surely
+@@ -35,6 +37,15 @@ cbuffer XeNativeResolveConstants : register(b0) {
+ Texture2D<float4> xe_native_resolve_source : register(t0);
+ RWTexture2D<float4> xe_native_resolve_dest : register(u0);
+ 
++// The same conversion as in the EDRAM dump shaders: clamped to [0, 31.875], ties to even.
++uint3 XeFloat32To7e3(float3 value) {
++  uint3 bits = asuint(clamp(value, 0.0, 31.875));
++  uint3 shift = min(125u - (bits >> 23u), 24u);
++  uint3 denormal = ((bits & 0x7FFFFFu) | 0x800000u) >> shift;
++  bits = bits < 0x3E800000u ? denormal : bits + 0xC2000000u;
++  return ((bits + 0x7FFFu + ((bits >> 16u) & 1u)) >> 16u) & 0x3FFu;
++}
++
+ [numthreads(8, 8, 1)]
+ void main(uint3 xe_thread_id : SV_DispatchThreadID) {
+   [branch] if (any(xe_thread_id.xy >= xe_native_resolve_size)) {
+@@ -48,6 +59,8 @@ void main(uint3 xe_thread_id : SV_DispatchThreadID) {
+     value = value.bgra;
+   } else if (xe_native_resolve_mode == 2u) {
+     value = float4(value.r * xe_native_resolve_scale, 0.0, 0.0, 0.0);
++  } else if (xe_native_resolve_mode == 3u) {
++    value = float4(float3(XeFloat32To7e3(value.rgb)) / 1023.0, saturate(value.a));
+   } else {
+     value *= xe_native_resolve_scale;
+   }
+diff --git a/src/graphics/util/draw.cpp b/src/graphics/util/draw.cpp
+index 84dbfa3..6fb7447 100644
+--- a/src/graphics/util/draw.cpp
++++ b/src/graphics/util/draw.cpp
+@@ -975,6 +975,9 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+   // Calculate the destination memory extent.
+   uint32_t rb_copy_dest_base = regs[XE_GPU_REG_RB_COPY_DEST_BASE];
+   uint32_t copy_dest_base_adjusted = rb_copy_dest_base;
++  info_out.copy_dest_texture_base = rb_copy_dest_base;
++  info_out.copy_dest_base_x = 0;
++  info_out.copy_dest_base_y = 0;
+   uint32_t copy_dest_extent_start, copy_dest_extent_end;
+   auto rb_copy_dest_pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
+   uint32_t copy_dest_pitch_aligned_div_32 =
+@@ -999,6 +1002,8 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
+         (uint32_t(y0) & dest_base_relative_y_mask) >> xenos::kResolveAlignmentPixelsLog2;
+     uint32_t dest_base_x = uint32_t(x0) & ~dest_base_relative_x_mask;
+     uint32_t dest_base_y = uint32_t(y0) & ~dest_base_relative_y_mask;
++    info_out.copy_dest_base_x = dest_base_x;
++    info_out.copy_dest_base_y = dest_base_y;
+     if (rb_copy_dest_info.copy_dest_array) {
+       // The base pointer is already adjusted to the Z / 8 (copy_dest_slice is
+       // 3-bit).

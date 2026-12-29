@@ -15,8 +15,8 @@ include(generated/rexglue.cmake)
 
 set(GOWJ_SOURCES
     src/main.cpp
+    src/gowj_platform.cpp
     src/gowj_kbm_input.cpp
-    src/gowj_utf8_guard.cpp
     src/gowj_content_probe.cpp
     src/gowj_save_io_probe.cpp
     src/gowj_view_accel.cpp
@@ -24,29 +24,48 @@ set(GOWJ_SOURCES
     src/gowj_checkpoint_probe.cpp
     src/gowj_blur_kill.cpp
     src/gowj_game_patches.cpp
-    src/gowj_fsr.cpp
-    src/gowj_pso_library.cpp
-    src/gowj_fps_overlay.cpp
     src/gowj_quality.cpp
     src/gowj_coalesced.cpp
     src/gowj_fps_unlock.cpp
-    src/gowj_system_tuning.cpp
     src/gowj_xam_input_guard.cpp
     src/gowj_motion_blur.cpp
-    src/gowj_perf_watch.cpp
-    src/gowj_crash_watch.cpp
     src/gowj_render_scale.cpp
 )
+if(WIN32)
+    list(APPEND GOWJ_SOURCES
+        src/gowj_utf8_guard.cpp
+        src/gowj_fsr.cpp
+        src/gowj_pso_library.cpp
+        src/gowj_overlay.cpp
+        src/gowj_system_tuning.cpp
+        src/gowj_perf_watch.cpp
+        src/gowj_crash_watch.cpp
+    )
+else()
+    list(APPEND GOWJ_SOURCES src/gowj_posix.cpp)
+endif()
 
 # Keep the build machine's folder names out of the binaries (they would otherwise end up in the
 # log messages' __FILE__ strings).
-add_compile_options(-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=. -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.)
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=.;-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.>")
 foreach(_prefix IN LISTS CMAKE_PREFIX_PATH)
     file(TO_CMAKE_PATH "${_prefix}" _prefix)
-    add_compile_options(-fmacro-prefix-map=${_prefix}=sdk -ffile-prefix-map=${_prefix}=sdk)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fmacro-prefix-map=${_prefix}=sdk;-ffile-prefix-map=${_prefix}=sdk>")
 endforeach()
 
 add_executable(gowj WIN32 ${GOWJ_SOURCES})
+
+if(WIN32)
+    enable_language(RC)
+    target_sources(gowj PRIVATE launcher/icon.rc)
+    # ImGui for the overlay and menu. A copy of its own, apart from the one inside the runtime.
+    set(_imgui ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+    set(IMGUI_SOURCES ${_imgui}/imgui.cpp ${_imgui}/imgui_draw.cpp ${_imgui}/imgui_tables.cpp
+        ${_imgui}/imgui_widgets.cpp ${_imgui}/imgui_impl_dx12.cpp)
+    target_sources(gowj PRIVATE ${IMGUI_SOURCES})
+    set_source_files_properties(${IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS "-w" SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(gowj PRIVATE d3dcompiler)
+endif()
 
 # Development hooks (remote pad for unattended test runs, overlay without focus). Off in releases.
 option(GOWJ_DEV_TOOLS "Development-only test hooks" OFF)
@@ -57,6 +76,10 @@ if(GOWJ_DEV_TOOLS)
 endif()
 target_sources(gowj PRIVATE src/gowj_pgo.cpp)
 
+# GPU_PLUGINS xenos stages rexgpu-xenos.dll next to the executable.
+rexglue_setup_target(gowj GPU_PLUGINS xenos)
+
+# From here on: rexglue_setup_target has created gowj_recomp, the target of the generated code.
 # PGO (profile-guided optimisation) of the generated guest code, ~100 MB of straight-line recompiled
 # PPC where block layout, inlining and hot/cold splitting matter most.
 #   GOWJ_PGO=gen  instrumented build (a training build, slower than normal); src/gowj_pgo.cpp flushes the
@@ -86,8 +109,11 @@ elseif(TARGET gowj_recomp AND GOWJ_PGO STREQUAL "use")
     message(STATUS "gowj: PGO profile ${GOWJ_PGO_PROFDATA} applied to the generated guest code")
 endif()
 
-# GPU_PLUGINS xenos stages rexgpu-xenos.dll next to the executable.
-rexglue_setup_target(gowj GPU_PLUGINS xenos)
+# Link-time optimization across the generated files: guest functions call each other all over them.
+option(GOWJ_LTO "Link-time optimization of the generated guest code (clang, ThinLTO)" OFF)
+if(TARGET gowj_recomp AND GOWJ_LTO)
+    target_compile_options(gowj_recomp PRIVATE -flto=thin)
+endif()
 
 # The generated guest code contains no SEH scopes and no C++ try/catch, so the asynchronous
 # exception mode that generated/rexglue.cmake turns on only stops the compiler from optimising
@@ -183,25 +209,18 @@ add_custom_command(TARGET gowj POST_BUILD
 # Single-file release.
 #   gowj_stub      small launcher; the packer appends the game and its runtime files to it
 #   gowj_pack      build tool that does the appending (Windows LZMS compression)
-#   gowj_settings  the settings window that sits next to the game exe
-# All three use the static C runtime and only Windows components, so the result needs nothing
+# Both use the static C runtime and only Windows components, so the result needs nothing
 # installed. `cmake --build <dir> --target gowj_package` writes <dir>/package/.
+# The launcher (launcher/shell) is a .NET program that scripts/build.ps1 builds.
 # ---------------------------------------------------------------------------------------------
-option(GOWJ_PACKAGE "Build the single-file release and the settings launcher" ON)
+option(GOWJ_PACKAGE "Build the single-file release" ON)
 set(GOWJ_VCRT_DIR "" CACHE PATH "Folder with msvcp140.dll, vcruntime140.dll ... (Microsoft.VC143.CRT) to embed")
 if(GOWJ_PACKAGE AND WIN32)
-    file(READ config/gowj.default.toml GOWJ_DEFAULT_CONFIG)
-    configure_file(launcher/default_config.h.in ${CMAKE_BINARY_DIR}/launcher_gen/default_config.h @ONLY)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS config/gowj.default.toml)
-
-    add_executable(gowj_stub WIN32 launcher/stub.cpp)
+    add_executable(gowj_stub WIN32 launcher/stub.cpp launcher/icon.rc)
     target_link_libraries(gowj_stub PRIVATE cabinet user32 gdi32)
     add_executable(gowj_pack launcher/pack.cpp)
     target_link_libraries(gowj_pack PRIVATE cabinet)
-    add_executable(gowj_settings WIN32 launcher/settings.cpp)
-    target_include_directories(gowj_settings PRIVATE ${CMAKE_BINARY_DIR}/launcher_gen)
-    target_link_libraries(gowj_settings PRIVATE gdiplus user32 gdi32 dwmapi shell32)
-    set_target_properties(gowj_stub gowj_pack gowj_settings PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
+    set_target_properties(gowj_stub gowj_pack PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
 
     if(NOT GOWJ_VCRT_DIR AND DEFINED ENV{VCToolsRedistDir})
         file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}" _redist)
@@ -226,8 +245,7 @@ if(GOWJ_PACKAGE AND WIN32)
                 vcruntime140_1.dll=${GOWJ_VCRT_DIR}/vcruntime140_1.dll
                 gamecontrollerdb.txt=${CMAKE_CURRENT_SOURCE_DIR}/config/gamecontrollerdb.txt
                 config/gowj.default.toml=${CMAKE_CURRENT_SOURCE_DIR}/config/gowj.default.toml
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gowj_settings> "${_pkg}/Graphics Settings.exe"
-        DEPENDS gowj gowj_stub gowj_pack gowj_settings
+        DEPENDS gowj gowj_stub gowj_pack
         COMMENT "Packing the single-file release"
         VERBATIM)
 endif()

@@ -127,7 +127,8 @@ Push-Location $sdk
 try {
     Run 'cmake configure' {
         cmake --preset win-amd64 "-DGOWJ_DEV_TOOLS=$devFlag" "-DGOWJ_DLSS_SDK=$($dlss.Replace([string][char]92, '/'))" `
-            "-DGOWJ_FFX_SDK=$($ffx.Replace([string][char]92, '/'))/Kits/FidelityFX"
+            "-DGOWJ_FFX_SDK=$($ffx.Replace([string][char]92, '/'))/Kits/FidelityFX" `
+            -DREXGPU_LTO=ON -DREXGPU_PGO=use "-DREXGPU_PGO_PROFDATA=$($root.Replace([string][char]92, '/'))/gpu/pgo/rexgpu-xenos.profdata"
     }
     Step 'Building rexruntime.dll and rexgpu-xenos.dll (this takes a while)'
     Run 'cmake build' { cmake --build --preset win-amd64-release --target rexgpu-xenos }

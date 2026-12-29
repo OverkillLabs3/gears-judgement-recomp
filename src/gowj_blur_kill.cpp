@@ -26,7 +26,7 @@
 
 #include "gowj_blur_kill.h"
 
-#include <windows.h>
+#include "gowj_platform.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -347,16 +347,21 @@ uint32_t ScanAndPatch(uint8_t* membase, uint32_t done) {
         const DWORD prot = mbi.Protect & 0xFF;
         if (mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) &&
             (prot == PAGE_READWRITE || prot == PAGE_EXECUTE_READWRITE)) {
+          // Guarded: the game can free a page of the region while it is being read.
+          uint8_t* found = nullptr;
           uint8_t* it = region;
-          while ((it = std::search(it, region_end, search)) != region_end) {
+          while (rex::glue::Guarded([&] {
+            found = std::search(it, region_end, search);
+            if (found == region_end) return;
             for (size_t e = 0; e < t.edit_count; ++e) {
-              it[swap ? Swap(t.edits[e].at) : t.edits[e].at] = t.edits[e].to;
+              found[swap ? Swap(t.edits[e].at) : t.edits[e].at] = t.edits[e].to;
             }
+          }) && found != region_end) {
             ++patched;
             done |= 1u << ti;
             REXLOG_WARN("BLURKILL patched {} at guest {:08x}", t.name,
-                        static_cast<uint32_t>(it - membase));
-            it += t.size;
+                        static_cast<uint32_t>(found - membase));
+            it = found + t.size;
           }
         }
         p = region_end;

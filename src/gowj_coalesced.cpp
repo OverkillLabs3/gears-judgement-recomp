@@ -1,7 +1,7 @@
 #include "gowj_coalesced.h"
 
 #include <cmath>
-#include <windows.h>
+#include "gowj_platform.h"
 
 #include <rex/cvar.h>
 
@@ -29,6 +29,7 @@ REXCVAR_DEFINE_STRING(gowj_detail, "original", "gfx",
                       "speculars, decals and shadows visible farther away). The difference is small and it can "
                       "cause short hitches.");
 REXCVAR_DEFINE_BOOL(gowj_mouse_camera, true, "input", "Mouse-friendly camera: no automatic pitch re-centring, no engine mouse smoothing, and the engine's on-screen debug messages off.");
+REXCVAR_DEFINE_BOOL(gowj_check_updates, true, "launcher", "The launcher looks for a newer release when it opens.");
 REXCVAR_DEFINE_BOOL(gowj_skip_logos, false, "gfx", "Skip the startup logo movie (saves about 15 seconds per launch).");
 REXCVAR_DEFINE_INT32(gowj_fov, 0, "gfx",
                      "Field of view in degrees for the everyday camera modes (stock 80). 0 = the "
@@ -701,15 +702,18 @@ namespace {
 // keyboard and mouse unless the last thing used was a controller. A plugged-in controller alone no longer
 // switches the menus to controller art for someone playing on the keyboard.
 bool LastDeviceWasKeyboard() {
-  wchar_t base[MAX_PATH]{};
-  if (!GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) return true;
-  std::ifstream in(std::wstring(base) + L"\\GearsOfWarJudgmentPC\\user\\last_device.txt");
+  const std::filesystem::path base = rex::glue::LocalDataDir();
+  if (base.empty()) return true;
+  std::ifstream in(base / "user" / "last_device.txt");
   std::string v;
   if (!(in >> v)) return true;
   return v != "pad";
 }
 
 bool AnyPhysicalGamepad() {
+#ifndef _WIN32
+  return false;  // only the first guess of the button prompts; they follow the device in use
+#else
   HMODULE m = LoadLibraryW(L"xinput1_4.dll");
   if (!m) m = LoadLibraryW(L"xinput9_1_0.dll");
   if (!m) return false;
@@ -730,6 +734,7 @@ bool AnyPhysicalGamepad() {
   }
   FreeLibrary(m);
   return any;
+#endif
 }
 
 // "Return" -> "Enter" etc: the name the player sees for the first key in a keybind list.

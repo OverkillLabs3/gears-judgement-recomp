@@ -26,6 +26,7 @@
 // Shaders: gowj/src/fsr/*.hlsl, precompiled to fsr/g_*.h by fxc.
 
 #include "gowj_fsr.h"
+#include "gowj_overlay.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -62,6 +63,7 @@
 #include "fsr/g_smaa_WeightPS.h"
 #include "fsr/g_smaa_WeightVS.h"
 
+extern "C" void GowjTestInput(char kind, int a, int b);
 extern "C" bool GowjOverlayOpen();
 
 REXCVAR_DEFINE_BOOL(gowj_fsr, true, "gfx",
@@ -522,7 +524,36 @@ void Apply(IDXGISwapChain* sc) {
   }
 }
 
+// The overlay and menu go on top of whatever was drawn, with or without the pipeline above.
+void DrawOverlay(IDXGISwapChain* sc) {
+  ComPtr<ID3D12CommandQueue> queue;
+  {
+    std::lock_guard lock(g_queue_mu);
+    queue = g_chain_queue;
+  }
+  ComPtr<IDXGISwapChain3> sc3;
+  if (queue && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) rex::glue::OverlayRender(sc3.Get(), queue.Get());
+}
+
 #ifdef GOWJ_DEV_TOOLS
+// Keys and mouse for test rigs: gowj_key.txt in GOWJ_HOME holds "k <virtual key>", "m <x> <y>" or "c <x> <y>",
+// which go to the input driver: a window on a hidden desktop never has the focus SDL asks for.
+void InjectInput() {
+  static const std::string file = [] { const char* e = std::getenv("GOWJ_HOME"); return e ? std::string(e) + "\\gowj_key.txt" : std::string(); }();
+  static uint32_t tick = 0;
+  if (file.empty() || ++tick % 10) return;
+  std::FILE* f = std::fopen(file.c_str(), "r");
+  if (!f) return;
+  char kind = 0;
+  int a = 0, b = 0;
+  const int got = std::fscanf(f, "%c %d %d", &kind, &a, &b);
+  std::fclose(f);
+  DeleteFileA(file.c_str());
+  if (got < 2) return;
+  REXLOG_INFO("test input {} {} {}", kind, a, b);
+  GowjTestInput(kind, a, b);
+}
+
 // Test rigs run the game on a hidden desktop, where no screen capture reaches. While gowj_shot.txt in
 // GOWJ_HOME holds a number, that many consecutive presented frames are written to GOWJ_HOME\\shots.
 void DumpShot(IDXGISwapChain* sc) {
@@ -609,9 +640,15 @@ void NoteHookEntered(const char* which) {
 
 HRESULT STDMETHODCALLTYPE HookPresentChain(IDXGISwapChain* sc, UINT sync, UINT flags) {
   NoteHookEntered("Present");
-  if (!(flags & DXGI_PRESENT_TEST)) Apply(sc);
+  if (!(flags & DXGI_PRESENT_TEST)) {
+    Apply(sc);
+    DrawOverlay(sc);
+  }
 #ifdef GOWJ_DEV_TOOLS
-  if (!(flags & DXGI_PRESENT_TEST)) DumpShot(sc);
+  if (!(flags & DXGI_PRESENT_TEST)) {
+    InjectInput();
+    DumpShot(sc);
+  }
 #endif
   return g_present(sc, sync, flags);
 }
@@ -619,9 +656,15 @@ HRESULT STDMETHODCALLTYPE HookPresentChain(IDXGISwapChain* sc, UINT sync, UINT f
 HRESULT STDMETHODCALLTYPE HookPresent1Chain(IDXGISwapChain1* sc, UINT sync, UINT flags,
                                             const DXGI_PRESENT_PARAMETERS* params) {
   NoteHookEntered("Present1");
-  if (!(flags & DXGI_PRESENT_TEST)) Apply(sc);
+  if (!(flags & DXGI_PRESENT_TEST)) {
+    Apply(sc);
+    DrawOverlay(sc);
+  }
 #ifdef GOWJ_DEV_TOOLS
-  if (!(flags & DXGI_PRESENT_TEST)) DumpShot(sc);
+  if (!(flags & DXGI_PRESENT_TEST)) {
+    InjectInput();
+    DumpShot(sc);
+  }
 #endif
   return g_present1(sc, sync, flags, params);
 }

@@ -1,0 +1,17 @@
+No green in dark areas while two colour tables blend. The table passes take a remainder that has to be 0 or just above
+it, with a margin of 0.00001 of an entry, and the shift to the centre of the guest pixel (patch 0034) could round below
+it: the entry for black then got almost full green. Seen for about 100 frames when a level appears, at 2x and 3x.
+
+--- a/src/graphics/pipeline/shader/dxbc_translator.cpp
++++ b/src/graphics/pipeline/shader/dxbc_translator.cpp
+@@ -694,6 +694,10 @@
+                  dxbc::Src::R(offset_temp, dxbc::Src::kXXXX), dxbc::Src::R(i));
+         a_.OpMAd(dxbc::Dest::R(i), dxbc::Src::R(derivative_y_temp),
+                  dxbc::Src::R(offset_temp, dxbc::Src::kYYYY), dxbc::Src::R(i));
++        // The table passes subtract 0.49999 texels and take the fraction, which has to be 0 or just above it in the
++        // first entry. The rounding of the two steps above can end below it, and the fraction is then almost 1: black
++        // turned green while Judgment blended two tables. 2^-19 is far below what the table can show.
++        a_.OpAdd(dxbc::Dest::R(i), dxbc::Src::R(i), dxbc::Src::LF(1.0f / 524288.0f));
+       }
+       // Release derivative_y_temp, derivative_temp and offset_temp.
+       PopSystemTemp(3);

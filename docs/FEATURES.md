@@ -1,12 +1,12 @@
 # Features
 
 Everything this project adds on top of the recompiled game, what it does, and which setting
-controls it. Settings can be changed in game with **F4**, or by editing `config/gowj.toml`
+controls it. Settings can be changed in the launcher, some of them in game with **Insert**, or by editing `config/gowj.toml`
 (created on first run from `config/gowj.default.toml`; delete it to return to the defaults).
 
-- [FPS counter (F9)](#fps-counter-f9)
+- [Performance overlay (F12)](#performance-overlay-f12)
 - [Frame rate: limiter and unlock (F8)](#frame-rate-limiter-and-unlock-f8)
-- [Settings menu (F4)](#settings-menu-f4)
+- [In-game menu (Insert)](#in-game-menu-insert)
 - [Keyboard and mouse](#keyboard-and-mouse)
 - [Image quality: SMAA and FSR](#image-quality-smaa-and-fsr)
 - [Automatic quality](#automatic-quality)
@@ -18,31 +18,36 @@ controls it. Settings can be changed in game with **F4**, or by editing `config/
 
 ---
 
-## FPS counter (F9)
+## Performance overlay (F12)
 
-Press **F9** to show or hide a small counter in the top-left corner of the game window. It is
-drawn by a separate transparent window, so it does not touch the game's rendering, ignores mouse
-clicks, and only shows while the game is the window in front.
+Press **F12** for a small panel in the top right corner with the frame rate and the frame time. Press it again
+for more, and a third time to hide it. **F9**, the key of earlier versions, does the same.
 
-| Line | Meaning |
+| Part | Meaning |
 |---|---|
 | `101 FPS  9.9 ms` | Frames per second and average frame time over the last second (frames the game actually rendered). |
-| `1% low 58   worst 31 ms` | The frame rate of the slowest 1% of frames over the last 10 seconds, and the longest single frame in the last second. This is the number that tells you about stutter. |
-| `present 101/s   limit 60 [F8]` | How many images per second are sent to the display, and the current frame limit (`UNLOCKED` when the limit is off). |
+| `1% low`, `0.1% low` | The average frame rate of the slowest 1% and 0.1% of the frames of the last minute. This is the number that tells you about stutter. It appears after ten seconds and starts over after loading. |
+| Graph | The last 240 frame times, from 0 to 50 ms. |
+| `Frame limit: 60 FPS` | The current limit, or unlocked. |
 | `quality: high (auto)` | The quality level in use and why. If the game could not hold 60 fps for a while, this line turns into a warning that quality will be lowered on the next launch. |
 
-The counter is on by default. To remove it completely, set the environment variable `GOWJ_FPS=0`.
+`gowj_show_fps = true` (*Overlay at startup* in the launcher) shows it from the start.
 
 ## Frame rate: limiter and unlock (F8)
 
 Out of the box the game is held at **60 fps with evenly spaced frames**. Press **F8** at any
-time to switch to **unlocked** and press it again to return to the limit. The counter's third line shows
-which one is active.
+time to switch to **unlocked** and press it again to return to the limit. A short message says
+which one is active, and so does the expanded overlay.
 
 Why a limiter at all: on a high-refresh display, a game running at an uneven 100 fps feels worse than a
 steady 60, because frames arrive 3, 4 or 5 refreshes apart. The limiter releases each frame on an
 exact schedule. With a variable refresh rate (G-Sync / FreeSync) monitor an unlocked frame rate is
 smooth, so use that: set `d3d12_allow_variable_refresh_rate_and_tearing = true` and press F8.
+
+**Unlocked keeps a rhythm too.** Frames that come in bursts look like stutter at any frame rate, because the game then
+moves by a different amount of time than each picture stays on screen. Two things prevent that: at most two frames wait
+for the graphics card (`d3d12_frames_in_flight = 2`), so the game runs in the card's own rhythm, and a frame that comes
+more than 5% earlier than usual waits for its turn (`gowj_pace_smooth`). Neither lowers the frame rate noticeably.
 
 The original game also has its own hard cap of 62 fps built into the engine. When the limiter is off, that
 cap is raised as well (the engine's `MaxSmoothedFrameRate` setting is found in memory and rewritten
@@ -50,8 +55,9 @@ a few times while the game runs). Without that, "unlocked" would still stop at 6
 
 | Setting | Default | What it does |
 |---|---|---|
-| `vsync` | `true` | Waits for the display refresh. The settings window sets this to `false` when the frame limit is Unlocked; with it on, an unlocked game can be held to about half the refresh rate. Takes effect at start. |
+| `vsync` | `true` | Waits for the display refresh. The launcher sets this to `false` when the frame limit is Unlocked; with it on, an unlocked game can be held to about half the refresh rate. Takes effect at start. |
 | `gowj_pace_hz` | `60` | Frame limit in frames per second. `0` = unlocked. Any number is a cap (`30`, `90`, `120`...). F8 toggles between `0` and this value without a restart. |
+| `gowj_pace_smooth` | `true` | Even rhythm for an unlocked frame rate, or below a limit the PC cannot hold. `false` = release every frame at once. |
 | `gowj_present_limit` | `true` | Skips re-sending an unchanged image to the display. The game otherwise re-presents the same frame several times, each costing a full-resolution pass. |
 | `gowj_pace_lead_us` | `3000` | How long before the display's refresh the limiter releases a frame (microseconds). Leave it. |
 | `gowj_pace_refresh_hz` | `0` | Display refresh used by the limiter. `0` = read it from the primary display. |
@@ -61,17 +67,18 @@ a few times while the game runs). Without that, "unlocked" would still stop at 6
 The unlock can be disabled with the environment variable `GOWJ_FPSUNLOCK=0` (the limiter and F8 still work, but
 the engine's own 62 fps cap then stays).
 
-## Settings menu (F4)
+## In-game menu (Insert)
 
-**F4** opens the settings menu in game (the backtick key opens the console, F3 a performance
-overlay). It lists the game's settings grouped by category. Changes are saved to
-`config/gowj.toml`, so they survive a restart. A few settings are only read when the graphics
-system starts (internal resolution, render path, texture-cache sizes); change those and restart.
+**Insert** opens a menu with the settings that work without a restart: frame limit, SMAA, FSR, sharpness, film grain,
+mouse sensitivity, inverted look, mute and the overlay at start. Use the mouse, or the arrow keys and Enter. **Insert** or
+**Escape** closes it. The game gets no keyboard or mouse input while it is open. SMAA and FSR stay on behind it, so a
+change shows at once. It is saved to `config/gowj.toml`.
 
-While the menu is open the SMAA/FSR pass is paused so the menu stays readable, which makes the picture look softer
-until you close it.
+**F4** opens the complete list of settings by their names in that file, for advanced use (the backtick key opens the
+console). Changes there are saved with its button. A few settings are only read when the graphics system starts
+(internal resolution, render path, texture-cache sizes); change those and restart. SMAA and FSR pause while it is open.
 
-What you will find there that this project added, by category:
+What this project added, by category:
 
 **gfx** (picture)
 
@@ -92,7 +99,7 @@ What you will find there that this project added, by category:
 **mnk** (keyboard and mouse): see the next section.
 
 **GPU / Display**: standard graphics settings of the runtime that matter most:
-`draw_resolution_scale_x` and `_y` (internal resolution; always 1 in this release), `anisotropic_override`
+`draw_resolution_scale_x` and `_y` (internal resolution: 1 is 720p, 2 is 1440p, 3 is 4K), `anisotropic_override`
 (0 to 5, texture filtering up to 16x), `native_2x_msaa`, the `texture_cache_memory_limit_*`
 sizes, `render_target_path_d3d12`, `fullscreen`, `present_dither`.
 
@@ -112,7 +119,7 @@ input, so the camera turns by exactly the distance you move the mouse:
 
 | Setting | Default | |
 |---|---|---|
-| `mnk_raw_look_scale` | `0.003` | Sensitivity. Higher turns farther per mouse pixel. **F11 / F12** lower / raise it by 20% while playing; the new value is written to the log, copy it into your config to keep it. |
+| `mnk_raw_look_scale` | `0.003` | Sensitivity. Higher turns farther per mouse pixel. **F5 / F6** lower / raise it by 5% of the default while playing; the new value is saved. |
 | `mnk_yaw_scale` | `1.0` | Horizontal multiplier. |
 | `mnk_pitch_scale` | `1.5` | Vertical multiplier. |
 | `mnk_invert_y` | `false` | Invert vertical look. |
@@ -123,7 +130,7 @@ input, so the camera turns by exactly the distance you move the mouse:
 | `mnk_mouse` | `true` | Use the mouse for looking. |
 | `mnk_mode` | `true` | Keyboard and mouse scheme on/off. |
 
-**Pointer.** The pointer is captured by default and confined to the window. **Insert** or **F1**
+**Pointer.** The pointer is captured by default and confined to the window. **F1**
 releases or recaptures it; it is released automatically when the window loses focus.
 
 **Menus.** The game's menus have no cursor, so the mouse drives the selection: the **wheel** scrolls,
@@ -139,7 +146,7 @@ rebindable. Debug and cheat commands that share that table are removed from any 
 When you last touched a controller the game keeps its controller behaviour (rumble, controller
 hints); touching the keyboard or mouse switches back.
 
-**Rebinding.** Open **Graphics Settings.exe** and press **Key bindings**: click an action, then press
+**Rebinding.** Open the launcher and go to **Controls**: click an action, then press
 the new key or mouse button (wheel notches work too); right-click an action to add a second key,
 **Delete** clears it, **Esc** cancels. Or edit `config/gowj.toml`; every action has a line such as
 `bind_reload = "R,ThumbMouseButton"` (keys separated by commas). The actions are `bind_forward`,
@@ -156,7 +163,7 @@ remain controller icons.
 
 **Comfort.** `gowj_fov` sets the field of view of the everyday camera modes (the game uses 80;
 aiming keeps its own zoom). `gowj_no_camera_shake = true` removes the roadie-run camera shake.
-Both are also in Graphics Settings.
+Both are also in the launcher.
 
 ## Image quality: SMAA and FSR
 
@@ -171,7 +178,7 @@ card then improves that image before it reaches your screen:
    `2` softest, default `0.5`).
 
 All three can be switched off separately (`gowj_smaa`, `gowj_fsr_easu`, `gowj_fsr`). The pass costs about
-a millisecond or less on a desktop card. It is skipped while the F4 menu or the console is open.
+a millisecond or less on a desktop card. It stays on behind the in-game menu, and is skipped while the F4 list or the console is open.
 
 ## Upscalers: DLSS and FSR (not in this release)
 
@@ -191,13 +198,13 @@ harmonic secondary lighting, motion blur, depth of field, ambient occlusion, blo
 distortion, SpeedTree leaves and fronds, lens flares, fog volumes, floating-point render targets,
 radial blur, subsurface scattering, image reflections, separate translucency, dynamic iris and textured
 fog. Detail mode goes from 2 to 1 and the engine's anisotropy setting to 0 (the filtering you pick in
-Graphics Settings still applies).
+the launcher still applies).
 
 How it works: the game keeps these switches in its `Coalesced_*.bin` files. On Low, the program reads
 your own copies, changes those values, and saves the result in
 `%LOCALAPPDATA%\GearsOfWarJudgmentPC\cache\coalesced`. The game is then pointed at the saved copy. **Nothing
 in your game folder is modified**, and on Medium and High the game reads its normal files. To turn it
-off while staying on Low, switch off *Low level: lighter game settings* in Graphics Settings
+off while staying on Low, switch off *Lighter effects on Low* in the launcher
 (`gowj_low_end_tweaks = false`, or the variable `GOWJ_LOW_END=0`). The setting list follows a community
 low-end Coalesced mod for Xenia from ModDB.
 
@@ -219,7 +226,7 @@ the Low level in a street scene on a Ryzen 7 5800X3D (processor limited, frame l
 On a scene where the graphics card was the limit a scale of 0.6 raised 62.7 to 70.2 fps, and a
 scale of 1.5 lowered it to 59.9. `gowj_draw_distance = "auto"` uses 0.5 on Low, 0.75 on Medium and the
 game's own distance on High; set a number in quotes (`"0.4"` ... `"1.5"`) or use *Draw distance* in
-Graphics Settings (Short / Normal / Far). It is applied through the same cached copy of your own game
+the launcher (Short / Normal / Far). It is applied through the same cached copy of your own game
 file as the Low level settings; the game folder is not changed.
 
 ## Automatic quality
@@ -229,29 +236,32 @@ Every time the game starts it looks at your graphics card and picks a level:
 | Level | Internal resolution | SMAA | Texture filtering | Chosen when |
 |---|---|---|---|---|
 | **low** | 1280x720 | off | 4x | integrated or handheld GPU, or under 3.5 GB of video memory |
-| **medium** | 1280x720 | on | 8x | a graphics card with under 11 GB of video memory, or any non-NVIDIA card |
-| **high** | 1280x720 | on | 16x | an NVIDIA card with 12 GB or more, on a 1080p-or-larger screen |
+| **medium** | 1280x720 | on | 8x | a graphics card with under 11 GB of video memory |
+| **high** | 1280x720 | on | 16x | a graphics card with 12 GB or more, on a 1080p-or-larger screen |
 
 Texture-cache size and the number of background pipeline-compile threads also follow the level and
 your hardware (video memory budget and CPU core count). FSR upscaling is on at every level.
-Only NVIDIA hardware has been measured; AMD and Intel cards are capped at **medium** unless you ask
-for more, because the **high** path has not been verified on them.
+AMD, Intel and NVIDIA cards are treated the same and use the same renderer.
+
+In the launcher, picking a level also sets resolution, anti-aliasing, filtering, draw distance and detail to
+match it (Low is 720p, no SMAA, 4x, short distance). Change any of them afterwards, or pick the level again
+to go back to its own set.
 
 **It lowers itself when needed.** If, after the first 75 seconds, the game stays below 60 fps (the typical
 frame takes over 18.5 ms, or more than 1 frame in 20 takes over 20 ms) for three checks in a row
-(90 seconds), the **next** launch uses one level lower, and the fourth line of the FPS counter tells you.
+(90 seconds), the **next** launch uses one level lower, and the expanded performance overlay tells you.
 It never raises the level by itself. The decision is remembered in
 `%LOCALAPPDATA%\GearsOfWarJudgmentPC\user\autotune.ini` (delete that file to reset it).
 
 **To choose yourself:** set `gowj_quality = "low"`, `"medium"` or `"high"` in `config/gowj.toml`
-(or F4). Any individual setting you add to `config/gowj.toml` (for example
+(or in the launcher). Any individual setting you add to `config/gowj.toml` (for example
 `draw_resolution_scale_x`, `anisotropic_override`, `native_2x_msaa`, `gowj_smaa`) overrides the level
 for that one setting, and automatic lowering is then off for the resolution you set. The log line starting
 with `QUALITY` says what was detected and why.
 
 ## Language
 
-Graphics Settings > Game language lists every language that came with the game files: English, French, Spanish,
+*Game language* in the launcher lists every language that came with the game files: English, French, Spanish,
 Korean, Chinese, Polish, Czech, Hungarian, Danish, Dutch, Norwegian and Finnish. The console had no language id for
 Czech, Hungarian, Danish, Dutch, Norwegian and Finnish, so the game picks those from the country; the launcher sets
 `user_language` and `user_country` together (Spanish uses Mexico, the Latin American text on the disc). German,
@@ -306,7 +316,7 @@ Writes, reads near address zero and every other fault are untouched and still en
 
 **Mouse-friendly camera and quiet screen.** `gowj_mouse_camera = true` stops the camera re-centring its pitch by
 itself while you move, turns off the engine's own mouse smoothing (the mouse path here is already direct), and hides
-the engine's on-screen developer messages. `gowj_skip_logos = true` (or *Skip startup logo movie* in Graphics Settings) skips the startup logo movie.
+the engine's on-screen developer messages. `gowj_skip_logos = true` (or *Skip startup logo movie* in the launcher) skips the startup logo movie.
 
 ## Advanced switches
 

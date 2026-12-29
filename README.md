@@ -22,11 +22,11 @@ mostly covered the early part of it. Multiplayer and online features are not sup
 1. Open the **[Releases](../../releases)** page of this repository and download the latest
    `GearsOfWarJudgment-PC-<version>.zip`.
 2. Unzip it into a folder you can write to (not `Program Files`). It contains two programs:
-   - **`GearsOfWarJudgment.exe`**: the game, one self-contained file.
-   - **`Graphics Settings.exe`**: a settings window; keep it next to the game.
+   - **`Launcher.exe`** and the `launcher` folder: settings, key bindings and **Play**.
+   - **`GearsOfWarJudgment.exe`**: the game, one self-contained file. It also starts on its own.
 3. Have your game files ready: the folder from your own disc that contains `default.xex` and the
    `GearGame` folder. Only the retail version is supported (title ID `4D530A26`).
-4. Double-click `GearsOfWarJudgment.exe`. The first time, a window asks for that game folder. It is
+4. Double-click `Launcher.exe`, choose that game folder and press **Play**. The folder is
    remembered, so you are only asked once. (If you put the game exe inside the game folder, or the
    game folder next to it, nothing is asked.)
 
@@ -34,9 +34,9 @@ That is all: no installer, nothing else to download, no extra runtime. The first
 seconds longer because the exe unpacks its files into `%LOCALAPPDATA%\GearsOfWarJudgmentPC\bin`.
 Your settings, saves and logs are kept in the folder you put the exe in.
 
-To change graphics settings before playing, start **`Graphics Settings.exe`**. It has quality level,
-texture filtering, anti-aliasing, FSR, frame limit, mouse sensitivity and more,
-and a **Play** button. The same settings are in the game under **F4**.
+The launcher has quality level, resolution, frame limit, texture filtering, anti-aliasing, FSR, key
+bindings, mouse sensitivity, language and more. In the game **Insert** opens a menu with the settings
+that work at once.
 
 ### Requirements
 
@@ -47,19 +47,20 @@ and a **Play** button. The same settings are in the game under **F4**.
   untested.
 - 8 GB of RAM or more (the game itself uses about 3 to 4 GB). The game files are roughly 7 GB; the
   cache adds a few hundred MB.
-- A reasonably fast CPU. The game is limited by the processor, not the graphics card (see
-  [Known issues](#known-issues)).
+- A reasonably fast CPU: at 720p the processor is the limit, at 4K the graphics card.
 
 ## What is in it
 
 | | |
 |---|---|
 | **Keyboard and mouse** | Real keyboard and mouse input into the game's own controls (no gamepad emulation in play), fully rebindable, with raw mouse look: no smoothing, no acceleration, frame-rate independent. Menus work with the mouse and show keyboard prompts. Xbox and other controllers work too. |
-| **Frame limiter and unlock** | Default 60 fps with evenly spaced frames. Set **Frame limit: Unlocked** in the settings window for a fully unlocked frame rate (it also turns vsync off). **F8** switches the limiter off and on in game. The game's own 62 fps cap is lifted when unlocked. |
-| **FPS counter** | **F9** shows fps, frame time, 1% low and the current quality level. |
-| **Settings menu** | **F4** opens the settings menu: every option below can be changed in game and is saved. |
+| **Frame limiter and unlock** | Default 60 fps with evenly spaced frames. Set **Frame limit: Unlocked** in the launcher for a fully unlocked frame rate (it also turns vsync off). **F8** switches the limiter off and on in game. The game's own 62 fps cap is lifted when unlocked. |
+| **Launcher** | Every setting and key binding in one window, with **Play**. It shows **Update** when a new release is out and installs it; settings and saves stay. **Check for new versions** on the General page turns that off. |
+| **In-game menu** | **Insert** opens it: frame limit, anti-aliasing, FSR, sharpness, film grain, mouse, sound. A change shows at once and is saved. |
+| **Performance overlay** | **F12** shows frame rate and frame time; pressed again it adds 1% and 0.1% lows and a frame time graph. |
+| **Up to 4K** | The game can draw at 720p (original), 1440p or 4K, with correct colours at each. |
 | **SMAA + FSR** | SMAA anti-aliasing and AMD FSR 1.0 upscaling/sharpening of the final image, each switchable. |
-| **Lighter Low level** | Only on the **Low** quality level, the engine's heaviest effects (dynamic lights and shadows, decals, bloom, depth of field, ambient occlusion and similar) are turned off to help weak graphics cards and handhelds. Medium and High are never touched, and the game folder is not modified. It can be switched off in Graphics Settings. |
+| **Lighter Low level** | Only on the **Low** quality level, the engine's heaviest effects (dynamic lights and shadows, decals, bloom, depth of field, ambient occlusion and similar) are turned off to help weak graphics cards and handhelds. Medium and High are never touched, and the game folder is not modified. It can be switched off in the launcher. |
 | **Automatic quality** | Low / Medium / High chosen from your GPU, lowered for the next launch if 60 fps is not held. |
 | **Shader and pipeline cache** | Compiled graphics pipelines are remembered on disk, so each area stutters only the first time. |
 | **Cleaner image** | Film grain, motion blur and the game's own FXAA are off by default; community resolution-scaling fix applied. |
@@ -94,10 +95,11 @@ as you use them.
 | Pause | **Escape** |
 | Scoreboard | **/** |
 
-Every one of these can be changed in **Graphics Settings.exe** (the **Key bindings** button: click an
+Every one of these can be changed in the launcher (the **Controls** page: click an
 action, then press the new key or mouse button; right-click adds a second key) or by hand in
 `config/gowj.toml`, for example `bind_reload = "R,ThumbMouseButton"`. The list of setting names is
-in the file's Controls section. A key can only do one thing: a key used elsewhere moves to the
+in the file's Controls section. **Insert** (menu), **F12** (overlay), **F8** (frame limit), **F5** and **F6**
+(mouse sensitivity) and **F1** (release the mouse) are taken. A key can only do one thing: a key used elsewhere moves to the
 action you give it.
 
 **In menus** the game has no cursor, so the mouse drives the selection: scroll the **wheel** to move
@@ -114,7 +116,7 @@ buttons.
   handheld PCs are untested. They should pick lower quality settings automatically, but expect
   rough edges and please report what you see.
 - **CPU limited.** About 90 to 110 fps unlocked on a Ryzen 7 5800X3D; a slower CPU gives less.
-- **For an unlocked frame rate, set Frame limit to Unlocked in Graphics Settings.exe.** F8 in game
+- **For an unlocked frame rate, set Frame limit to Unlocked in the launcher or the menu.** F8 in game
   does not turn off vsync, so it may stay at half your monitor's refresh rate.
 - **Unlocked can stutter or tear** without a G-Sync or FreeSync monitor. Use the 60 fps limit if so.
 - **Short freezes the first time you enter an area.** Graphics pipelines are compiled on first use
@@ -124,9 +126,8 @@ buttons.
 - **Small hitches in busy scenes**, about one frame in 200.
 - **Single-player campaign only.** Multiplayer and Xbox Live features are not available.
 - **Menus have no mouse cursor.** The game was not designed for one; the mouse moves the selection.
-- **The settings menu (F4) pauses SMAA/FSR while it is open**, so the picture looks softer until you close it.
 - Thin, distant geometry (antennas, wires) can shimmer, because there is no temporal anti-aliasing.
-- The game renders at 720p by default. 1440p is available in Graphics Settings as an experimental, demanding option (fast graphics card needed; can drop below 60 fps). *Renderer: Fast (experimental)* roughly halves its cost: the same scene at 1440p and 60 fps used 43% of an RTX 5070 Ti instead of 80%.
+- The game renders at 720p by default. 1440p and 4K need a fast graphics card. *Renderer: Fast* roughly halves their cost. Unlocked, one scene of the first mission ran at 114 fps in 720p, 96 in 1440p and 71 in 4K with it (RTX 5070 Ti).
 - DLSS and FSR 3.1/4 temporal upscaling is not in this release. It flickered while moving at the render sizes the game can draw, so it is paused until that is fixed.
 - Windows only.
 

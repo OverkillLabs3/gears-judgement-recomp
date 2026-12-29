@@ -1,0 +1,113 @@
+Recolour the settings, console and achievement windows: near black, light text and one red accent, like the
+launcher and the game menu, in place of green.
+
+diff --git a/src/ui/imgui_drawer.cpp b/src/ui/imgui_drawer.cpp
+index f270f3c0..149ebbfd 100644
+--- a/src/ui/imgui_drawer.cpp
++++ b/src/ui/imgui_drawer.cpp
+@@ -40,49 +40,62 @@ void ApplyDefaultStyle(ImGuiStyle& style) {
+   style.ScrollbarRounding = 0;
+   style.WindowRounding = 0;
+   style.TabRounding = 0;
+-  style.Colors[ImGuiCol_Text] = ImVec4(0.89f, 0.90f, 0.90f, 1.00f);
+-  style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.60f, 0.60f, 0.60f, 1.00f);
+-  style.Colors[ImGuiCol_WindowBg] = ImVec4(0.00f, 0.06f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_ChildBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+-  style.Colors[ImGuiCol_Border] = ImVec4(0.00f, 0.35f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_BorderShadow] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+-  style.Colors[ImGuiCol_FrameBg] = ImVec4(0.80f, 0.80f, 0.80f, 0.30f);
+-  style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.90f, 0.80f, 0.80f, 0.40f);
+-  style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.90f, 0.65f, 0.65f, 0.45f);
+-  style.Colors[ImGuiCol_TitleBg] = ImVec4(0.00f, 0.40f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.00f, 0.33f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.16f, 0.65f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_MenuBarBg] = ImVec4(0.00f, 0.35f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0.00f, 0.40f, 0.11f, 0.59f);
+-  style.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.00f, 0.68f, 0.00f, 0.68f);
+-  style.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.00f, 1.00f, 0.15f, 0.62f);
+-  style.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.00f, 0.91f, 0.09f, 0.40f);
+-  style.Colors[ImGuiCol_PopupBg] = ImVec4(0.20f, 0.20f, 0.20f, 0.99f);
+-  style.Colors[ImGuiCol_CheckMark] = ImVec4(0.74f, 0.90f, 0.72f, 0.50f);
+-  style.Colors[ImGuiCol_SliderGrab] = ImVec4(1.00f, 1.00f, 1.00f, 0.30f);
+-  style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.34f, 0.75f, 0.11f, 1.00f);
+-  style.Colors[ImGuiCol_Button] = ImVec4(0.15f, 0.56f, 0.11f, 0.60f);
+-  style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.19f, 0.72f, 0.09f, 1.00f);
+-  style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.19f, 0.60f, 0.09f, 1.00f);
+-  style.Colors[ImGuiCol_Header] = ImVec4(0.00f, 0.40f, 0.00f, 0.71f);
+-  style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.00f, 0.60f, 0.26f, 0.80f);
+-  style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.00f, 0.75f, 0.00f, 0.80f);
+-  style.Colors[ImGuiCol_Separator] = ImVec4(0.00f, 0.35f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_SeparatorHovered] = ImVec4(0.36f, 0.89f, 0.38f, 1.00f);
+-  style.Colors[ImGuiCol_SeparatorActive] = ImVec4(0.13f, 0.50f, 0.11f, 1.00f);
+-  style.Colors[ImGuiCol_ResizeGrip] = ImVec4(1.00f, 1.00f, 1.00f, 0.30f);
+-  style.Colors[ImGuiCol_ResizeGripHovered] = ImVec4(1.00f, 1.00f, 1.00f, 0.60f);
+-  style.Colors[ImGuiCol_ResizeGripActive] = ImVec4(1.00f, 1.00f, 1.00f, 0.90f);
+-  style.Colors[ImGuiCol_Tab] = style.Colors[ImGuiCol_Button];
+-  style.Colors[ImGuiCol_TabHovered] = style.Colors[ImGuiCol_ButtonHovered];
+-  style.Colors[ImGuiCol_TabActive] = style.Colors[ImGuiCol_ButtonActive];
+-  style.Colors[ImGuiCol_TabUnfocused] = style.Colors[ImGuiCol_FrameBg];
+-  style.Colors[ImGuiCol_TabUnfocusedActive] = style.Colors[ImGuiCol_FrameBgHovered];
+-  style.Colors[ImGuiCol_PlotLines] = ImVec4(1.00f, 1.00f, 1.00f, 1.00f);
+-  style.Colors[ImGuiCol_PlotLinesHovered] = ImVec4(0.90f, 0.70f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_PlotHistogram] = ImVec4(0.90f, 0.70f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_PlotHistogramHovered] = ImVec4(1.00f, 0.60f, 0.00f, 1.00f);
+-  style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.00f, 1.00f, 0.00f, 0.21f);
++  // Near black, light text and one red accent: the look of the launcher and of the game's own menu.
++  const ImVec4 accent(0.93f, 0.17f, 0.22f, 1.00f), none(0.00f, 0.00f, 0.00f, 0.00f);
++  const ImVec4 field(0.14f, 0.14f, 0.16f, 1.00f), hover(0.20f, 0.20f, 0.23f, 1.00f);
++  const ImVec4 line(0.22f, 0.22f, 0.25f, 1.00f), grab(0.33f, 0.33f, 0.36f, 1.00f);
++  const ImVec4 title(0.067f, 0.067f, 0.067f, 1.00f), accent_dim(0.93f, 0.17f, 0.22f, 0.60f);
++  const struct {
++    ImGuiCol index;
++    ImVec4 color;
++  } colors[] = {
++      {ImGuiCol_Text, ImVec4(0.95f, 0.95f, 0.96f, 1.00f)},
++      {ImGuiCol_TextDisabled, ImVec4(0.55f, 0.58f, 0.63f, 1.00f)},
++      {ImGuiCol_WindowBg, ImVec4(0.067f, 0.067f, 0.078f, 1.00f)},
++      {ImGuiCol_ChildBg, none},
++      {ImGuiCol_Border, line},
++      {ImGuiCol_BorderShadow, none},
++      {ImGuiCol_FrameBg, field},
++      {ImGuiCol_FrameBgHovered, hover},
++      {ImGuiCol_FrameBgActive, accent_dim},
++      {ImGuiCol_TitleBg, title},
++      {ImGuiCol_TitleBgCollapsed, title},
++      {ImGuiCol_TitleBgActive, title},
++      {ImGuiCol_MenuBarBg, title},
++      {ImGuiCol_ScrollbarBg, none},
++      {ImGuiCol_ScrollbarGrab, grab},
++      {ImGuiCol_ScrollbarGrabHovered, grab},
++      {ImGuiCol_ScrollbarGrabActive, grab},
++      {ImGuiCol_PopupBg, ImVec4(0.09f, 0.09f, 0.10f, 0.97f)},
++      {ImGuiCol_CheckMark, accent},
++      {ImGuiCol_SliderGrab, accent},
++      {ImGuiCol_SliderGrabActive, accent},
++      {ImGuiCol_Button, field},
++      {ImGuiCol_ButtonHovered, hover},
++      {ImGuiCol_ButtonActive, accent},
++      {ImGuiCol_Header, field},
++      {ImGuiCol_HeaderHovered, hover},
++      {ImGuiCol_HeaderActive, accent_dim},
++      {ImGuiCol_Separator, line},
++      {ImGuiCol_SeparatorHovered, accent},
++      {ImGuiCol_SeparatorActive, accent},
++      {ImGuiCol_ResizeGrip, grab},
++      {ImGuiCol_ResizeGripHovered, accent},
++      {ImGuiCol_ResizeGripActive, accent},
++      {ImGuiCol_Tab, field},
++      {ImGuiCol_TabHovered, hover},
++      {ImGuiCol_TabActive, accent},
++      {ImGuiCol_TabUnfocused, field},
++      {ImGuiCol_TabUnfocusedActive, hover},
++      {ImGuiCol_PlotLines, accent},
++      {ImGuiCol_PlotLinesHovered, accent},
++      {ImGuiCol_PlotHistogram, accent},
++      {ImGuiCol_PlotHistogramHovered, accent},
++      {ImGuiCol_TextSelectedBg, accent_dim},
++  };
++  for (const auto& c : colors) {
++    style.Colors[c.index] = c.color;
++  }
+   style.Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.20f, 0.20f, 0.20f, 0.35f);
+ }
+ 

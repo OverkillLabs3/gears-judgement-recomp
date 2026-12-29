@@ -56,7 +56,7 @@
 #include "gowj_profiler.h"
 #endif
 #include "gowj_perf_watch.h"
-#include "gowj_fps_overlay.h"
+#include "gowj_overlay.h"
 #include "gowj_fps_unlock.h"
 #include "gowj_quality.h"
 #include "gowj_fsr.h"
@@ -105,11 +105,18 @@ REXCVAR_DEFINE_BOOL(gowj_present_limit, true, "perf",
 // refreshes. That alternation is the "fps says 100+, feels like 30" complaint -
 // the average is fine, the spacing is not. Locked to the grid, the same session
 // measures p50 = 16667 us exactly with 74% of frames on the 4-refresh mode.
-// 0 turns the grid off and lets the guest free-run again.
+// 0 leaves only the even rhythm of gowj_pace_smooth.
 REXCVAR_DEFINE_INT32(gowj_pace_hz, 60, "perf",
-                     "Guest frame release cadence in Hz (0 = free-run). A frame that "
+                     "Guest frame release cadence in Hz (0 = no limit). A frame that "
                      "misses its slot is released immediately and skips it, so this "
                      "cannot collapse an over-budget scene onto half the rate.");
+
+// The step the game moves on by belongs to a picture that is shown a frame later, for a different length of time. When
+// frames come in bursts the two differ, which is why an average of 100 fps can look like stutter (see TypicalInterval).
+REXCVAR_DEFINE_BOOL(gowj_pace_smooth, true, "perf",
+                    "Keep an even rhythm when the frame rate is unlocked, or below its limit: a frame that "
+                    "comes much earlier than the ones before it waits a moment. "
+                    "False = release every frame at once.");
 
 REXCVAR_DEFINE_INT32(gowj_pace_lead_us, 3000, "perf",
                      "How long before a scanout edge the pacer releases a guest frame "
@@ -321,7 +328,7 @@ void OnEvent(size_t kind, uint64_t in_hook_us) {
   const uint64_t interval_us = c.have_last ? QpcUs(c.last, now) : 0;
   c.last = now;
   c.have_last = true;
-  rex::glue::FpsOverlayNote(kind, interval_us);
+  rex::glue::OverlayNoteFrame(kind, interval_us);
   if (kind == 1) rex::glue::QualityNoteFrame(interval_us);
 #ifdef GOWJ_DEV_TOOLS
   rex::glue::FrameLogNote(kind, interval_us);
@@ -551,6 +558,25 @@ std::atomic<uint64_t> g_pace_contend{0};  // entered off the owning thread
 std::atomic<uint64_t> g_pace_missed{0};   // frames already past their deadline
 std::atomic<uint64_t> g_pace_locked{0};   // slots steered onto scanout phase
 
+// gowj_pace_smooth: how long frames take at the moment. Only a frame that comes more than 5% earlier than that is held
+// back, which takes the sting out of a short frame after a long one. The rhythm itself comes from the graphics card
+// (d3d12_frames_in_flight), so holding a frame costs next to nothing and never pulls the frame rate down: a lighter
+// scene shortens the frames by up to 5% each. Used by the pacing thread only.
+struct TypicalInterval {
+  double us = 0;
+  uint64_t last = 0;
+
+  void Released(uint64_t now) {
+    if (last) {
+      const double took = double(now - last);
+      us = us == 0 ? took : us + (std::min(took, 2 * us) - us) * 0.1;  // a hitch counts as one long frame
+    }
+    last = now;
+  }
+  uint64_t Earliest() const { return uint64_t(us * 0.95); }
+};
+TypicalInterval g_typical;
+
 LONG WaitOneEdge(uint32_t adapter, uint32_t source) {
   const D3DKMTWaitVBlank args{adapter, 0, source};
   return g_wait_vblank(&args);
@@ -591,15 +617,13 @@ void PaceToGrid() {
   // g_pace_due belong to this thread alone, so this is also the only place the
   // cvar is allowed to touch them.
   const int32_t hz = REXCVAR_GET(gowj_pace_hz);
-  if (hz <= 0) {
+  const bool smooth = REXCVAR_GET(gowj_pace_smooth);
+  if (hz <= 0 && !smooth) {
     g_pace_anchor = 0;
     return;
   }
-  if (const uint64_t want = (1000000UL + uint32_t(hz) / 2) / uint32_t(hz);
-      want != g_pace_interval_us) {
-    g_pace_interval_us = want;
-    g_pace_anchor = 0;
-  }
+  const uint64_t limit_us = hz > 0 ? (1000000UL + uint32_t(hz) / 2) / uint32_t(hz) : 0;
+  g_pace_interval_us = smooth ? std::max(g_typical.Earliest(), limit_us) : limit_us;
 
   const uint64_t now = NowUs();
   if (g_pace_anchor == 0) {
@@ -616,6 +640,7 @@ void PaceToGrid() {
     // ahead and forced an every-other-frame 12.5 ms / 20.8 ms sawtooth in scenes
     // running just below the target rate.
     g_pace_missed.fetch_add(1, std::memory_order_relaxed);
+    g_typical.Released(now);
     g_pace_anchor = now;
     g_pace_due = now;
     return;
@@ -626,7 +651,7 @@ void PaceToGrid() {
   const uint64_t period = g_edge_us.load(std::memory_order_relaxed);
   const int32_t lead = REXCVAR_GET(gowj_pace_lead_us);
   bool locked = false;
-  if (period && lead > 0 && uint64_t(lead) < period * 2 &&
+  if (g_pace_interval_us == limit_us && period && lead > 0 && uint64_t(lead) < period * 2 &&
       g_phase_n.load(std::memory_order_relaxed) >= 128) {
     const double c = g_phase_cos.load(std::memory_order_relaxed);
     const double s = g_phase_sin.load(std::memory_order_relaxed);
@@ -653,6 +678,7 @@ void PaceToGrid() {
     g_pace_missed.fetch_add(1, std::memory_order_relaxed);
     g_pace_anchor = now;
     g_pace_due = now;
+    g_typical.Released(now);
     return;
   }
   const uint64_t target = g_pace_due;
@@ -698,6 +724,7 @@ void PaceToGrid() {
                                                    std::memory_order_relaxed)) {
   }
   const uint64_t done_us = NowUs();
+  g_typical.Released(done_us);
   const uint64_t slip = done_us > target ? done_us - target : 0;
   if (slip >= g_pace_interval_us) {
     g_pace_anchor = done_us;
@@ -947,7 +974,6 @@ void InstallPerfWatch() {
   }
   InstallFsr();
   InstallPsoLibrary();
-  InstallFpsOverlay();
   InstallFpsUnlock();
   InstallSystemTuning();
   InstallPgoFlusher();

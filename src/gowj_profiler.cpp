@@ -315,7 +315,7 @@ void Worker() {
 // GOWJ_FRAMELOG=<path>: EVERY frame of the session, flushed every 3 s, so one play session is a
 // complete dataset (the runtime's own GOWJ_PERF_CSV keeps only a short rolling window).
 //   # header line with wall-clock start, then  t_ms,kind,interval_us,draws,disp,pso,barriers,copies
-// kind r = guest frame (the thing to optimise), p = present. Command counts are deltas since the
+// kind r = guest frame (the thing to optimise), p = present, g = the time step the game simulates with (interval_us). Command counts are deltas since the
 // previous r row.
 struct FrameRow {
   float t_ms;
@@ -426,11 +426,11 @@ namespace rex::glue {
 
 
 void FrameLogNote(size_t kind, uint64_t interval_us) {
-  if (!g_frame_on.load(std::memory_order_relaxed) || kind > 1) return;
+  if (!g_frame_on.load(std::memory_order_relaxed) || kind > 2) return;
   LARGE_INTEGER n;
   QueryPerformanceCounter(&n);
   FrameRow row{float(1000.0 * double(n.QuadPart - g_frame_qpc0.QuadPart) / double(g_frame_freq.QuadPart)),
-               kind == 1 ? 'r' : 'p', uint32_t(interval_us), 0, 0, 0, 0, 0};
+               kind == 1 ? 'r' : kind == 2 ? 'g' : 'p', uint32_t(interval_us), 0, 0, 0, 0, 0};
   std::lock_guard<std::mutex> lk(g_frame_mu);
   if (kind == 1) {
     uint64_t cur[7];

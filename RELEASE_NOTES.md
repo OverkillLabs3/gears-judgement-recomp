@@ -1,55 +1,55 @@
-# Gears of War: Judgment for PC, v0.2.1
+# Gears of War: Judgment for PC, v0.3.0
 
 **No game data is included; you need your own copy of the retail game.**
 
-## What's new in v0.2.1
+## What's new in v0.3.0
 
-- **Saves load for everyone.** Fixed "your saves are corrupted" and Continue starting from the beginning on a
-  fresh install. The game asked who created the save, and the answer was missing on a first run, so it never read
-  the file. Saves written by v0.2.0 are fine and now load.
-- **Play in your language.** *Graphics Settings > Game language* lists every language that came with the game
-  files: English, French, Spanish, Korean, Chinese, Polish, Czech, Hungarian, Danish, Dutch, Norwegian and
-  Finnish. Menus, subtitles and the keyboard prompts follow the language. These are the languages on the disc this port
-  was made from. German, Italian, Portuguese, Russian and Japanese were not on it, so we could not test or offer
-  them; another release of the game may include them.
-- **1440p is back, experimental.** Re-added due to player demand. *Graphics Settings > Internal resolution* has a
-  1440p choice again. It is very demanding (see the notes below); 720p stays the default.
-- **Resizable settings window.** Drag any edge or corner, wider or taller.
+- **New launcher.** `Launcher.exe` replaces `Graphics Settings.exe`: every setting and key binding in one window, with
+  Play. It is the same launcher as in our other ports. Keep the `launcher` folder next to it.
+- **Updates from the launcher.** When a new release is out, the launcher offers it, checks the download and installs it.
+  Settings, saves and game files stay.
+- **In-game menu.** **Insert** opens it: frame limit, anti-aliasing, FSR, sharpness, film grain, mouse and sound. SMAA and
+  FSR stay on behind it, so a change shows at once, and it is saved.
+- **New performance overlay.** **F12** shows frame rate and frame time, pressed again also the 1% and 0.1% lows and a
+  graph. F9 still works. It is off at the start unless you switch it on in the launcher.
+- **Up to 4K.** The game can draw at 720p, 1440p or 4K with correct colours. Dark scenes used to turn green at 1440p and
+  blue at 4K.
+- **Much faster, on every graphics card.** The new Fast renderer is the default for AMD, Intel and NVIDIA. It draws
+  into ordinary textures instead of a model of the console's video memory, asks for visibility results without stopping
+  the card, and leaves out copies nothing reads. *Graphics > Renderer: Standard* is the older way.
+- **Smooth when unlocked.** The game now runs in the rhythm of the graphics card instead of releasing frames in bursts
+  that looked like stutter. Mouse turns follow the game's own time step.
+- **Quality levels set everything.** Picking Low, Medium or High in the launcher also sets resolution, anti-aliasing,
+  filtering, draw distance and detail. Low is as light as it gets.
+- **Lights no longer shine through walls.**
+
+## Fixed
+
+- The picture could freeze for good while the sound went on, most often in heavy fights or after Alt+Tab.
+- Crash a few seconds after the start, most often in Spanish.
+- Crash while closing the game.
+- Crash on a PC without a sound device.
+- A different version of `default.xex` closed the game without a word; now a message says what is needed.
+- The program could pick a copy of the game next to it instead of the folder you chose.
 
 ## Download
 
-- `GearsOfWarJudgment-PC-v0.2.1.zip`: unzip to a writable folder, run `GearsOfWarJudgment.exe`, pick your game
-  folder the first time.
-- `Graphics Settings.exe` changes the settings. It has a Play button.
-- Updating from v0.2.0: replace the two exe files. Your `config` and `saves` folders keep working.
+- Unzip `GearsOfWarJudgment-PC-v0.3.0.zip` to a writable folder, run `Launcher.exe`, choose your game folder, press Play.
+- Updating: unzip over the old folder and delete `Graphics Settings.exe`. Your `config` and `saves` folders keep working.
 
-## Notes on the new options
+## Changed keys
 
-- Game language takes effect the next time the game starts. Czech, Hungarian, Danish, Dutch, Norwegian and Finnish
-  have no console language id, so the game picks them from the country; the settings window sets both
-  (`user_language` and `user_country` in `config/gowj.toml`). Spanish is the Latin American text on the disc.
-- 1440p (*Graphics Settings > Internal resolution*) looks sharper and is experimental and very demanding: it needs
-  a fast graphics card and can drop below 60 fps in heavy scenes. 720p stays the default. It is
-  `draw_resolution_scale_x/y = 2`; the Auto quality level never picks it.
-
-## Carried over from v0.2.0
-
-- Real keyboard and mouse controls with rebinding, keyboard prompts, menus on keyboard.
-- Draw distance setting, a lighter Low level, and an Auto quality that shortens draw distance first.
-- Field of view, camera shake switch, skip the logo movie, sharper textures.
-- Fixed the game closing at startup.
-
-## For developers
-
-- The save fix is in `src/gowj_content_probe.cpp` (the content call that reports the save's creator).
-- DLSS and FSR 3.1/4 upscaling code is still in the repository but switched off (see `kTemporalUpscalers` in
-  `src/gowj_quality.h`).
+| | Before | Now |
+|---|---|---|
+| Menu | F4 | Insert (F4 still opens the complete list) |
+| Overlay | F9 | F12 or F9 |
+| Mouse sensitivity | F11, F12 | F5, F6 (now saved) |
+| Release the mouse | Insert, F1 | F1 |
 
 ## Known issues
 
 - Only the early campaign has been tested. Multiplayer and online features do not work.
-- Tested only on an NVIDIA RTX 5070 Ti. AMD, Intel and handheld graphics are untested.
-- 1440p is demanding and can show small visual glitches; 720p is the tested setting.
+- Played only on an NVIDIA RTX 5070 Ti. AMD, Intel and handheld graphics run the same code but have not been tried yet.
+- 4K needs a fast graphics card.
 - A few in-game hint icons still show controller buttons.
-- The game is limited by the processor: expect roughly 90 to 130 fps unlocked on a fast PC at 720p.
 - The first minutes can stutter while shaders build.

@@ -11,12 +11,13 @@
 #include "gowj_content_probe.h"
 #include "gowj_checkpoint_probe.h"
 
-#include <windows.h>
+#include "gowj_platform.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <cstdint>
 #include <utility>
 #include <cstring>
@@ -66,14 +67,11 @@ uint64_t Fnv(const uint8_t* p, size_t n) {
 
 // Hash of the host file as it is on disk right now, first `n` bytes.
 uint64_t FileHash(const std::filesystem::path& p, size_t n) {
-  HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE |
-                         FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-  if (f == INVALID_HANDLE_VALUE) return 0;
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return 0;
   std::string buf(n, '\0');
-  DWORD got = 0;
-  ReadFile(f, buf.data(), static_cast<DWORD>(n), &got, nullptr);
-  CloseHandle(f);
-  return got == n ? Fnv(reinterpret_cast<const uint8_t*>(buf.data()), n) : 1;
+  f.read(buf.data(), std::streamsize(n));
+  return size_t(f.gcount()) == n ? Fnv(reinterpret_cast<const uint8_t*>(buf.data()), n) : 1;
 }
 
 // Checkpoint write-back fix. The guest rewrites GearsCheckpointN.sav in place
@@ -381,7 +379,7 @@ void Wrap(PPCContext& ctx, uint8_t* base) {
       TrimToWritten(path, written);
       const size_t sep = path.find(":\\");
       const std::filesystem::path dir = rex::glue::CheckpointDir();
-      if (want_hash && sep != std::string::npos && !dir.empty()) {
+      if (want_hash && sep != std::string::npos && !dir.empty() && path.find("Checkpoint") != std::string::npos) {
         const uint64_t disk = FileHash(dir / path.substr(sep + 2), written);
         REXLOG_WARN("SAVEIO verify '{}' {} bytes: buffer-at-write={:016x} disk-at-close="
                     "{:016x} {}",
@@ -399,25 +397,6 @@ constexpr auto MakeWrappers(std::index_sequence<Is...>) {
   return std::array<PPCFunc*, sizeof...(Is)>{&Wrap<static_cast<int>(Is)>...};
 }
 
-PPCFunc* ResolveThunkBody(uint8_t* thunk) {
-  if (thunk[0] == 0xE9) {
-    int32_t rel = 0;
-    std::memcpy(&rel, thunk + 1, 4);
-    return reinterpret_cast<PPCFunc*>(thunk + 5 + rel);
-  }
-  if (thunk[0] == 0xFF && thunk[1] == 0x25) {
-    int32_t rel = 0;
-    std::memcpy(&rel, thunk + 2, 4);
-    uint8_t* cell = thunk + 6 + rel;
-    if (Readable(cell, 8)) {
-      void* target = nullptr;
-      std::memcpy(&target, cell, 8);
-      return reinterpret_cast<PPCFunc*>(target);
-    }
-  }
-  return nullptr;
-}
-
 }  // namespace
 
 namespace rex::glue {
@@ -428,31 +407,9 @@ void InstallSaveIoProbe() {
       std::strcmp(gate, "0") == 0) {
     return;
   }
-  HMODULE mod = GetModuleHandleA("rexruntime.dll");
-  if (!mod) return;
   static const auto wrappers = MakeWrappers(std::make_index_sequence<kCount>{});
   size_t hits = 0;
-  for (size_t i = 0; i < kCount; ++i) {
-    auto* thunk = reinterpret_cast<uint8_t*>(GetProcAddress(mod, kTargets[i].export_name));
-    if (!thunk) continue;
-    PPCFunc* body = ResolveThunkBody(thunk);
-    if (!body) {
-      REXLOG_WARN("SAVEIO {} is not a jmp thunk", kTargets[i].export_name);
-      continue;
-    }
-    kTargets[i].body = body;
-    DWORD old = 0;
-    if (!VirtualProtect(thunk, 16, PAGE_EXECUTE_READWRITE, &old)) continue;
-    thunk[0] = 0xFF;
-    thunk[1] = 0x25;
-    std::memset(thunk + 2, 0, 4);
-    void* replacement = reinterpret_cast<void*>(wrappers[i]);
-    std::memcpy(thunk + 6, &replacement, 8);
-    DWORD tmp = 0;
-    VirtualProtect(thunk, 16, old, &tmp);
-    FlushInstructionCache(GetCurrentProcess(), thunk, 16);
-    ++hits;
-  }
+  for (size_t i = 0; i < kCount; ++i) hits += HookImport(kTargets[i].export_name, wrappers[i], &kTargets[i].body);
   REXLOG_INFO("SAVEIO hooked {}/{} file entry points", hits, static_cast<size_t>(kCount));
 }
 

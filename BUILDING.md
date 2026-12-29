@@ -1,12 +1,12 @@
 # Building from source
 
-This builds the same two files that are published on the Releases page, from your own copy of the game:
+This builds the same files that are published on the Releases page, from your own copy of the game:
 
 - `GearsOfWarJudgment.exe`: the game as one self-contained file
-- `Graphics Settings.exe`: the settings window
+- `Launcher.exe` with its `launcher` folder: settings, key bindings and Play
 
 **What is and is not in this repository.** The repository holds the source code of the runtime
-integration, the settings window, the patch scripts and the manifest. It does **not** hold the
+integration, the launcher, the patch scripts and the manifest. It does **not** hold the
 game's recompiled code: that is generated on your machine from your own `default.xex` (about 250 MB
 of C++) and is never committed. You therefore need your own copy of the game.
 
@@ -25,7 +25,7 @@ minutes (the first build compiles roughly 250 large generated files) and uses ab
 **The ReXGlue SDK** (Windows x64, version 0.10.0.9-dev) from <https://github.com/rexglue/rexglue-sdk>.
 Unpack it anywhere; the build needs the folder that contains `bin\rexglue.exe`.
 
-You also need these free tools: Visual Studio 2022 (or Build Tools) with the C++ and Clang components, CMake, Ninja and Python. Details below.
+You also need these free tools: Visual Studio 2022 (or Build Tools) with the C++ and Clang components, CMake, Ninja, Python and the .NET 8 SDK. Details below.
 
 ## What you need
 
@@ -36,6 +36,7 @@ You also need these free tools: Visual Studio 2022 (or Build Tools) with the C++
 | **CMake** 3.25 or newer | |
 | **Ninja** | |
 | **Python** 3.9 or newer | used by the build for the source patch scripts |
+| **.NET SDK** 8 or newer | builds the launcher; the result needs no .NET installed |
 | **ReXGlue SDK** | the runtime this project builds on: <https://github.com/rexglue/rexglue-sdk>. Tested with version **0.10.0.9-dev** (commit `923c1a5`), Windows x64 build. Other versions may need changes. Unpack it somewhere; the folder you need contains `bin\rexglue.exe`. |
 | **Your own `default.xex`** | from your copy of Gears of War: Judgment (Xbox 360, retail disc version: title ID `4D530A26`, media ID `3528321A`). Other versions, such as a title-update build, have different code addresses and will not work. |
 
@@ -120,6 +121,20 @@ thumbstick filter, route the mouse into the look controls, force the radial moti
 apply the community game patches. They are why the generated sources must come from this
 repository's `gowj_manifest.toml`.
 
+## Profile-guided build
+
+Both the game code and the graphics plugin can be compiled with a record of what really runs. The plugin's record,
+`gpu/pgo/rexgpu-xenos.profdata`, is in the repository and always used. The one of the game code comes from your own
+`default.xex`, so it is not: without it the game code is built normally. To make it, configure a second build folder
+with `-DGOWJ_PGO=gen`, play for a few minutes with `LLVM_PROFILE_FILE` set to `<folder>\%m.profraw`, then
+
+```powershell
+llvm-profdata merge -o pgo\gowj.profdata <folder>\*.profraw
+```
+
+and run `scripts\build.ps1` again. For the plugin the same works with `-DREXGPU_PGO=gen`. Code changed since the
+recording is compiled normally.
+
 ## How the single exe is made
 
 `GearsOfWarJudgment.exe` is a small launcher (`launcher\stub.cpp`) with the game and its runtime
@@ -149,3 +164,34 @@ Visual Studio installation (`VCToolsRedistDir`); to use another copy, pass
 - **`GOWJ_ASYNC_EH`**: the generated code is compiled without asynchronous exception handling because
   it contains no structured exception scopes, which makes it faster. If a future code generator
   emits them, configure with `-DGOWJ_ASYNC_EH=ON`.
+
+## Publishing a release
+
+The launcher updates itself from the **latest** release on GitHub. For that the release needs:
+
+- a tag that ends in the version, such as `v0.3.1`, higher than the version given to `build.ps1`
+- for Windows one `.zip` with the contents of `out\package`, at the top or in one folder
+- for Linux the AppImages with their names as built (`...-x86_64.AppImage`, `...-aarch64.AppImage`)
+
+GitHub's own SHA-256 of each file is used as the check, so nothing else has to be uploaded.
+
+## Linux and macOS (in development)
+
+The game also builds for Linux (x86-64 and ARM64) and for macOS on Apple silicon, with the Vulkan renderer and the
+same launcher. This is not ready to play yet: on Linux the menus work, but the campaign starts without its level.
+ARM64 and macOS have not been built so far. The overlay, SMAA, FSR and the frame limiter are part of the Direct3D 12
+build only.
+
+You need git, CMake 3.25 (3.28 is known to work), Ninja, Python 3, and clang 18 or newer; on Linux also the packages
+listed in `.github/workflows/release.yml`. Copy `default.xex` to `game/default.xex`, then:
+
+```
+bash scripts/build-posix.sh
+```
+
+The script downloads and patches the SDK, translates `default.xex`, builds the game and packs an AppImage
+(`out/linux`) or a disk image (`out/macos`). The packages hold no game data; the launcher asks for the game folder.
+
+The workflow **Linux and macOS packages** does the same on GitHub's machines. The program contains the game's
+translated code, so the workflow needs `default.xex`: it downloads it from the address in the repository secret
+`GAME_XEX_URL` (with the optional bearer token `GAME_XEX_TOKEN`). Without that secret it stops with a message.

@@ -26,13 +26,14 @@
 #include <rex/logging.h>
 #include <rex/rex_app.h>
 
+#include "gowj_platform.h"
 #ifdef _WIN32
-#include <windows.h>
 #include <dxgi.h>
 #include <shobjidl.h>
 #endif
 
 #include "gowj_kbm_input.h"
+#include "gowj_overlay.h"
 #include "gowj_content_probe.h"
 #include "gowj_save_io_probe.h"
 #include "gowj_blur_kill.h"
@@ -116,9 +117,7 @@ class GowjApp : public rex::ReXApp {
   // GOWJ_HOME (set by the single-file launcher) is the folder the player runs the program from:
   // settings, saves and the remembered game folder live there. Without it, the exe's own folder.
   static std::filesystem::path AppHome() {
-    wchar_t buf[MAX_PATH * 2];
-    const DWORD n = GetEnvironmentVariableW(L"GOWJ_HOME", buf, MAX_PATH * 2);
-    if (n && n < MAX_PATH * 2) return std::filesystem::path(buf);
+    if (auto home = rex::glue::EnvironmentPath("GOWJ_HOME"); !home.empty()) return home;
     return rex::filesystem::GetExecutablePath().parent_path();
   }
 
@@ -127,18 +126,7 @@ class GowjApp : public rex::ReXApp {
     if (!given.empty() && std::filesystem::exists(given, ec)) {
       if (auto hit = WithXex(given); !hit.empty()) return hit;
     }
-    std::filesystem::path dir = AppHome();
-    for (int depth = 0; !dir.empty(); ++depth) {
-      if (auto hit = WithXex(dir); !hit.empty()) {
-        if (hit != given) REXLOG_INFO("gowj found content root {}", hit.string());
-        return hit;
-      }
-      if (depth >= 4) break;
-      auto parent = dir.parent_path();
-      if (parent == dir) break;
-      dir = parent;
-    }
-    // First run of a downloaded release: remembered choice, else ask once.
+    // The folder the player chose comes before anything found near the program.
     const auto remembered = AppHome() / "gowj_game_path.txt";
     {
       std::wifstream in(remembered);
@@ -150,26 +138,36 @@ class GowjApp : public rex::ReXApp {
         }
       }
     }
+    std::filesystem::path dir = AppHome();
+    for (int depth = 0; !dir.empty(); ++depth) {
+      if (auto hit = WithXex(dir); !hit.empty() && IsSupportedXex(hit / "default.xex")) {
+        if (hit != given) REXLOG_INFO("gowj found content root {}", hit.string());
+        return hit;
+      }
+      if (depth >= 4) break;
+      auto parent = dir.parent_path();
+      if (parent == dir) break;
+      dir = parent;
+    }
+    // First run of a downloaded release: ask once.
     for (;;) {
       const std::filesystem::path picked = PickGameFolder();
       if (picked.empty()) {
-        MessageBoxW(nullptr,
-                    L"Gears of War: Judgment needs your own game files to run.\n\n"
-                    L"Choose the folder that contains default.xex (your disc dump), or "
-                    L"put this program's folder inside it.",
-                    L"Gears of War: Judgment", MB_OK | MB_ICONINFORMATION);
-        ExitProcess(1);
+        rex::glue::ShowMessage(
+            L"Gears of War: Judgment needs your own game files to run.\n\n"
+            L"Choose the folder that contains default.xex (your disc dump), or "
+            L"put this program's folder inside it.", false);
+        std::_Exit(1);
       }
       if (auto hit = WithXex(picked); !hit.empty()) {
         std::wofstream(remembered) << hit.wstring() << L'\n';
         REXLOG_INFO("gowj content root chosen by the player: {}", hit.string());
         return hit;
       }
-      MessageBoxW(nullptr,
-                  L"That folder does not contain default.xex. Pick the folder of your "
-                  L"Gears of War: Judgment game files (the one with default.xex and "
-                  L"GearGame).",
-                  L"Gears of War: Judgment", MB_OK | MB_ICONWARNING);
+      rex::glue::ShowMessage(
+          L"That folder does not contain default.xex. Pick the folder of your "
+          L"Gears of War: Judgment game files (the one with default.xex and "
+          L"GearGame).", true);
     }
   }
 
@@ -273,6 +271,9 @@ class GowjApp : public rex::ReXApp {
 
   // Standard Windows folder picker. Returns empty if cancelled.
   static std::filesystem::path PickGameFolder() {
+#ifndef _WIN32
+    return {};  // the launcher asks and writes gowj_game_path.txt
+#else
     const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     std::filesystem::path result;
     IFileOpenDialog* dlg = nullptr;
@@ -295,6 +296,7 @@ class GowjApp : public rex::ReXApp {
     }
     if (SUCCEEDED(co)) CoUninitialize();
     return result;
+#endif
   }
 
   // Override virtual hooks for customization:
@@ -320,6 +322,7 @@ class GowjApp : public rex::ReXApp {
   // adapter with the most dedicated VRAM (the fastest card on any sane
   // multi-GPU box) unless the user chose one. DXGI's EnumAdapters1 order is the
   // index d3d12_adapter takes.
+#ifdef _WIN32
   static void PickFastestAdapter() {
     using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
     HMODULE dxgi = LoadLibraryA("dxgi.dll");
@@ -355,6 +358,7 @@ class GowjApp : public rex::ReXApp {
                   best_vram >> 20);
     }
   }
+#endif
   rex::glue::QualityPlan quality_plan_;
   std::string low_end_summary_;
   bool quality_plan_ready_ = false;
@@ -362,9 +366,14 @@ class GowjApp : public rex::ReXApp {
   // is earlier than anything else in start-up, so it is computed on first use from there.
   void EnsureQualityPlan(const std::filesystem::path& config_path) {
     if (quality_plan_ready_) return;
+#ifdef _WIN32
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
     const bool have_mode = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmPelsHeight;
+#else
+    struct { uint32_t dmPelsWidth = 0, dmPelsHeight = 0; } dm;  // only the upscalers of the D3D12 backend ask for it
+    const bool have_mode = false;
+#endif
 #ifdef GOWJ_DEV_TOOLS
     {
       // Test rigs: GOWJ_FORCE_MONITOR=3840x2160 pins the monitor size the plan works from.
@@ -501,8 +510,8 @@ class GowjApp : public rex::ReXApp {
         {"gowj_smaa", qp.smaa ? "true" : "false"},
         {"gowj_fsr", qp.fsr ? "true" : "false"},
     };
-    // ROV render-target path: measured only on NVIDIA (PIX: ~15x fewer pixel-shader
-    // invocations, 52 -> 60 fps). Everywhere else the runtime's own auto path is kept.
+    // The standard renderer: ROV on NVIDIA (PIX: ~15x fewer pixel-shader invocations, 52 -> 60 fps),
+    // everywhere else the runtime's own choice.
     if (qp.rov) kQualityDefaults.push_back({"render_target_path_d3d12", "rov"});
     if (qp.native) {
       kQualityDefaults.push_back({"render_target_path_d3d12", "rtv"});
@@ -554,7 +563,9 @@ class GowjApp : public rex::ReXApp {
     config.gpu_plugin = "xenos";
     // Guest content names are raw bytes; rexruntime's UTF-8-validating map keys
     // would abort the process on a bad lead byte (see gowj_utf8_guard.h).
+#ifdef _WIN32
     rex::glue::InstallUtf8Guard();
+#endif
     rex::glue::InstallContentProbe();
     rex::glue::InstallSaveIoProbe();
     rex::glue::InstallBlurKill();
@@ -568,11 +579,15 @@ class GowjApp : public rex::ReXApp {
     // The frame-pacing instrument: timestamps the presenter's two virtual entry
     // points so "fps" and "pacing" become measured series instead of impressions
     // (see gowj_perf_watch.cpp). Read-only - it hooks, logs, and calls through.
+#ifdef _WIN32
     rex::glue::InstallPerfWatch();
+#endif
     // Attributes an unhandled host crash to the guest function it happened in.
     // Must be last: it installs an unhandled-exception filter, and the other
     // watchers only observe first-chance events.
+#ifdef _WIN32
     rex::glue::InstallCrashWatch();
+#endif
     // Own the whole InputSystem so drivers are added before Setup().
     // CreateDefaultInputSystem() already ran Setup(), and AddDriver() after it
     // leaves RefreshDevices reading uninitialised per-driver heap - see
@@ -605,12 +620,12 @@ class GowjApp : public rex::ReXApp {
       REXLOG_ERROR("gowj: {} is not the supported version of the game", (paths.game_data_root / "default.xex").string());
       std::error_code ec;
       std::filesystem::remove(AppHome() / "gowj_game_path.txt", ec);
-      MessageBoxW(nullptr,
-                  L"This default.xex is a different version of Gears of War: Judgment.\n\n"
-                  L"The program needs the original retail disc version (title ID 4D530A26, media ID 3528321A) "
-                  L"without a title update applied to it. Start the program again to choose another folder.",
-                  L"Gears of War: Judgment", MB_OK | MB_ICONWARNING);
-      ExitProcess(1);
+      const std::wstring text = (paths.game_data_root / "default.xex").wstring() +
+          L"\n\nThis is a different version of Gears of War: Judgment. The program needs the original retail disc "
+          L"version (title ID 4D530A26, media ID 3528321A) without a title update applied to it. Start the program "
+          L"again to choose another folder.";
+      rex::glue::ShowMessage(text, true);
+      std::_Exit(1);
     }
     paths.update_data_root = paths.game_data_root / "$SystemUpdate";
     // Saves live next to the exe, so a copied-out folder keeps its checkpoints
@@ -625,8 +640,7 @@ class GowjApp : public rex::ReXApp {
     // pipeline store is appended during play, and every append makes OneDrive
     // re-sync the file - an I/O stall source in the middle of gameplay. Keep them
     // on local, unsynced storage, carrying an existing cache over once.
-    if (wchar_t local[MAX_PATH]{}; GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) {
-      const std::filesystem::path base = std::filesystem::path(local) / L"GearsOfWarJudgmentPC";
+    if (const std::filesystem::path base = rex::glue::LocalDataDir(); !base.empty()) {
       const std::filesystem::path old_cache = paths.cache_root;
       const std::filesystem::path new_cache = base / "cache";
       if (!old_cache.empty() && std::filesystem::exists(old_cache, ec) &&
@@ -675,6 +689,7 @@ class GowjApp : public rex::ReXApp {
       std::filesystem::copy_file(shipped, paths.config_path,
                                  std::filesystem::copy_options::skip_existing, ec);
     }
+    rex::glue::OverlaySetConfigPath(paths.config_path);
     EnsureQualityPlan(paths.config_path);
     // Low preset only: lighter engine settings, applied to a cached copy of the player's own
     // Coalesced files (the game folder is not modified). Cleared otherwise.
@@ -939,6 +954,7 @@ class GowjApp : public rex::ReXApp {
     }
   }
   void OnPostSetup() override {
+    if (window()) window()->SetTitle("Gears of War: Judgment");
     // READ-BACK ONLY. The display values are written in ApplyDisplayDefaults()
     // before the GPU initializes; nothing set here would be honoured, and the
     // unconditional writes that used to live here are what let the code log

@@ -9,7 +9,7 @@
 
 #include "gowj_checkpoint_probe.h"
 
-#include <windows.h>
+#include "gowj_platform.h"
 
 #include <atomic>
 #include <cstdint>

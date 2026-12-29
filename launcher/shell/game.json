@@ -1,0 +1,966 @@
+{
+ "Name": "Gears of War: Judgment",
+ "Logo": [
+  "GEARS OF WAR",
+  "JUDGMENT"
+ ],
+ "Tagline": "The museum of military glory awaits",
+ "Version": "@VERSION@",
+ "Renderer": "Direct3D 12 / native x64",
+ "Repository": "OverkillLabs3/gears-judgement-recomp",
+ "Support": "https://ko-fi.com/overkilllabs",
+ "Settings": "config\\gowj.toml",
+ "Defaults": "config\\gowj.default.toml",
+ "Start": "GearsOfWarJudgment.exe",
+ "Processes": [
+  "gowj",
+  "GearsOfWarJudgment"
+ ],
+ "Files": {
+  "Label": "Your game folder",
+  "Required": [
+   "default.xex",
+   "GearGame"
+  ],
+  "PathFile": "gowj_game_path.txt",
+  "Help": "It is the folder from your own disc that holds default.xex and GearGame."
+ },
+ "Quick": [
+  "quality",
+  "limit",
+  "resolution",
+  "renderer"
+ ],
+ "Pages": [
+  {
+   "Name": "Display",
+   "Hint": "Frame rate, resolution and the final picture.",
+   "Background": "display",
+   "Cards": [
+    {
+     "Title": "Frame rate",
+     "Note": "In the game F8 lifts and restores the limit, and F12 shows the performance overlay.",
+     "Settings": [
+      {
+       "Id": "limit",
+       "Label": "Frame limit",
+       "Hint": "A steady limit looks smoother than a fast but uneven frame rate. Unlocked also turns vsync off.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "30 FPS",
+         "Set": {
+          "gowj_pace_hz": "30",
+          "vsync": "true"
+         }
+        },
+        {
+         "Text": "60 FPS",
+         "Set": {
+          "gowj_pace_hz": "60",
+          "vsync": "true"
+         }
+        },
+        {
+         "Text": "90 FPS",
+         "Set": {
+          "gowj_pace_hz": "90",
+          "vsync": "true"
+         }
+        },
+        {
+         "Text": "120 FPS",
+         "Set": {
+          "gowj_pace_hz": "120",
+          "vsync": "true"
+         }
+        },
+        {
+         "Text": "Unlocked",
+         "Set": {
+          "gowj_pace_hz": "0",
+          "vsync": "false"
+         }
+        }
+       ]
+      },
+      {
+       "Id": "vrr",
+       "Label": "Variable refresh rate",
+       "Hint": "For G-Sync and FreeSync displays. Use it with an unlocked frame rate.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "d3d12_allow_variable_refresh_rate_and_tearing": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "d3d12_allow_variable_refresh_rate_and_tearing": "true"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "showfps",
+       "Label": "Overlay at startup",
+       "Hint": "Shows the performance overlay when the game starts.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_show_fps": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_show_fps": "true"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      }
+     ],
+     "PosixNote": ""
+    },
+    {
+     "Title": "Resolution and window",
+     "Settings": [
+      {
+       "Id": "resolution",
+       "Label": "Render resolution",
+       "Hint": "The size the game draws at before it is scaled to your screen. 4K needs a fast card and the Fast renderer.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "720p (original)",
+         "Set": {
+          "draw_resolution_scale_x": "1",
+          "draw_resolution_scale_y": "1"
+         }
+        },
+        {
+         "Text": "1440p",
+         "Set": {
+          "draw_resolution_scale_x": "2",
+          "draw_resolution_scale_y": "2"
+         }
+        },
+        {
+         "Text": "4K",
+         "Set": {
+          "draw_resolution_scale_x": "3",
+          "draw_resolution_scale_y": "3"
+         }
+        }
+       ]
+      },
+      {
+       "Id": "fullscreen",
+       "Label": "Fullscreen",
+       "Hint": "Borderless fullscreen. Turn it off to play in a window.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "fullscreen": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "fullscreen": "true"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "Title": "Anti-aliasing and sharpness",
+     "Settings": [
+      {
+       "Id": "smaa",
+       "Label": "Anti-aliasing (SMAA)",
+       "Hint": "Smooths jagged edges in the final picture. Auto turns it on except on the Low level.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Auto",
+         "Set": {
+          "gowj_smaa": null
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_smaa": "true"
+         }
+        },
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_smaa": "false"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "fsr",
+       "Label": "FSR 1 upscaling",
+       "Hint": "Scales the picture to your screen with sharp edges. Off uses a plain stretch.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_fsr": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_fsr": "true"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "sharpness",
+       "Label": "Softness",
+       "Hint": "How soft the final picture is. 0 is the sharpest.",
+       "Kind": "slider",
+       "Key": "gowj_fsr_sharpness",
+       "Minimum": 0,
+       "Maximum": 2,
+       "Step": 0.1,
+       "Default": 0.5,
+       "Unit": "",
+       "Scale": 1,
+       "Format": "0.####",
+       "WindowsOnly": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Name": "Graphics",
+   "Hint": "Scene detail, the renderer and camera effects.",
+   "Background": "graphics",
+   "Cards": [
+    {
+     "Title": "Quality",
+     "Settings": [
+      {
+       "Id": "quality",
+       "Label": "Quality level",
+       "Hint": "Picking a level also sets resolution, anti-aliasing, filtering, draw distance and detail. You can change those afterwards. Auto picks from your graphics card.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Auto",
+         "Set": {
+          "gowj_quality": "\"auto\""
+         },
+         "Also": {
+          "smaa": 0,
+          "filtering": 0,
+          "distance": 0,
+          "detail": 0
+         }
+        },
+        {
+         "Text": "Low",
+         "Set": {
+          "gowj_quality": "\"low\""
+         },
+         "Also": {
+          "resolution": 0,
+          "smaa": 2,
+          "filtering": 1,
+          "distance": 1,
+          "detail": 0,
+          "lowend": 1
+         }
+        },
+        {
+         "Text": "Medium",
+         "Set": {
+          "gowj_quality": "\"medium\""
+         },
+         "Also": {
+          "resolution": 1,
+          "smaa": 1,
+          "filtering": 2,
+          "distance": 0,
+          "detail": 0
+         }
+        },
+        {
+         "Text": "High",
+         "Set": {
+          "gowj_quality": "\"high\""
+         },
+         "Also": {
+          "resolution": 1,
+          "smaa": 1,
+          "filtering": 3,
+          "distance": 2,
+          "detail": 0
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "renderer",
+       "Label": "Renderer",
+       "Hint": "Fast is the best choice on every graphics card. Try Standard if lighting or effects look wrong; it needs about twice the time.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Fast",
+         "Set": {
+          "gowj_renderer": "\"auto\""
+         }
+        },
+        {
+         "Text": "Standard",
+         "Set": {
+          "gowj_renderer": "\"standard\""
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "lowend",
+       "Label": "Lighter effects on Low",
+       "Hint": "Only on the Low level: switches off dynamic lights, shadows, bloom and other heavy effects.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_low_end_tweaks": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_low_end_tweaks": "true"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      }
+     ]
+    },
+    {
+     "Title": "Scene detail",
+     "Settings": [
+      {
+       "Id": "filtering",
+       "Label": "Texture filtering",
+       "Hint": "Keeps ground and walls sharp at a slant.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Auto",
+         "Set": {
+          "anisotropic_override": null
+         }
+        },
+        {
+         "Text": "4x",
+         "Set": {
+          "anisotropic_override": "3"
+         }
+        },
+        {
+         "Text": "8x",
+         "Set": {
+          "anisotropic_override": "4"
+         }
+        },
+        {
+         "Text": "16x",
+         "Set": {
+          "anisotropic_override": "5"
+         }
+        }
+       ]
+      },
+      {
+       "Id": "distance",
+       "Label": "Draw distance",
+       "Hint": "How far away objects are still drawn. Short is a large speed-up on a slow processor.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Auto",
+         "Set": {
+          "gowj_draw_distance": "\"auto\""
+         }
+        },
+        {
+         "Text": "Short",
+         "Set": {
+          "gowj_draw_distance": "\"0.5\""
+         }
+        },
+        {
+         "Text": "Normal",
+         "Set": {
+          "gowj_draw_distance": "\"1.0\""
+         }
+        },
+        {
+         "Text": "Far",
+         "Set": {
+          "gowj_draw_distance": "\"1.5\""
+         }
+        }
+       ]
+      },
+      {
+       "Id": "detail",
+       "Label": "Lightmaps and shadows",
+       "Hint": "High uses finer lightmaps and shadows. The difference is small and it can cause short hitches.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Original",
+         "Set": {
+          "gowj_detail": "\"original\""
+         }
+        },
+        {
+         "Text": "High",
+         "Set": {
+          "gowj_detail": "\"high\""
+         }
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "Title": "Camera effects",
+     "Settings": [
+      {
+       "Id": "blur",
+       "Label": "Motion blur",
+       "Hint": "The game's own motion blur.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_motion_blur": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_motion_blur": "true"
+         }
+        }
+       ]
+      },
+      {
+       "Id": "grain",
+       "Label": "Film grain",
+       "Hint": "The game's animated film grain.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_film_grain": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_film_grain": "true"
+         }
+        }
+       ]
+      },
+      {
+       "Id": "shake",
+       "Label": "Roadie-run camera shake",
+       "Hint": "The shaking of the camera while sprinting.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_no_camera_shake": "true"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_no_camera_shake": "false"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Name": "General",
+   "Hint": "Language, prompts and startup.",
+   "Background": "general",
+   "Cards": [
+    {
+     "Title": "Language and prompts",
+     "Settings": [
+      {
+       "Id": "language",
+       "Label": "Game language",
+       "Hint": "Every language that came with your game files works.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "English",
+         "Set": {
+          "user_language": null,
+          "user_country": null
+         }
+        },
+        {
+         "Text": "French",
+         "Set": {
+          "user_language": "4",
+          "user_country": null
+         }
+        },
+        {
+         "Text": "Spanish",
+         "Set": {
+          "user_language": "5",
+          "user_country": "71"
+         }
+        },
+        {
+         "Text": "Korean",
+         "Set": {
+          "user_language": "7",
+          "user_country": null
+         }
+        },
+        {
+         "Text": "Chinese",
+         "Set": {
+          "user_language": "8",
+          "user_country": null
+         }
+        },
+        {
+         "Text": "Polish",
+         "Set": {
+          "user_language": "11",
+          "user_country": null
+         }
+        },
+        {
+         "Text": "Czech",
+         "Set": {
+          "user_language": "1",
+          "user_country": "23"
+         }
+        },
+        {
+         "Text": "Hungarian",
+         "Set": {
+          "user_language": "1",
+          "user_country": "42"
+         }
+        },
+        {
+         "Text": "Danish",
+         "Set": {
+          "user_language": "1",
+          "user_country": "25"
+         }
+        },
+        {
+         "Text": "Dutch",
+         "Set": {
+          "user_language": "1",
+          "user_country": "74"
+         }
+        },
+        {
+         "Text": "Norwegian",
+         "Set": {
+          "user_language": "1",
+          "user_country": "75"
+         }
+        },
+        {
+         "Text": "Finnish",
+         "Set": {
+          "user_language": "1",
+          "user_country": "32"
+         }
+        }
+       ]
+      },
+      {
+       "Id": "prompts",
+       "Label": "Button prompts",
+       "Hint": "Auto shows keys unless a controller is connected when the game starts.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Auto",
+         "Set": {
+          "gowj_prompts": "\"auto\""
+         }
+        },
+        {
+         "Text": "Keyboard",
+         "Set": {
+          "gowj_prompts": "\"keyboard\""
+         }
+        },
+        {
+         "Text": "Controller",
+         "Set": {
+          "gowj_prompts": "\"controller\""
+         }
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "Title": "Startup",
+     "Settings": [
+      {
+       "Id": "logos",
+       "Label": "Skip the logo movie",
+       "Hint": "Saves about 15 seconds at every start.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_skip_logos": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_skip_logos": "true"
+         }
+        }
+       ]
+      },
+      {
+       "Id": "updates",
+       "Label": "Check for new versions",
+       "Hint": "Looks for a newer release when the launcher opens.",
+       "Kind": "toggle",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_check_updates": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_check_updates": "true"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Name": "Controls",
+   "Hint": "Mouse, camera and keys.",
+   "Background": "controls",
+   "Cards": [
+    {
+     "Title": "Mouse and camera",
+     "Note": "In the game Insert opens a menu, F5 and F6 change the sensitivity, and F1 releases the mouse.",
+     "Settings": [
+      {
+       "Id": "sens",
+       "Label": "Mouse sensitivity",
+       "Hint": "How far the camera turns per mouse movement.",
+       "Kind": "slider",
+       "Key": "mnk_raw_look_scale",
+       "Minimum": 25,
+       "Maximum": 300,
+       "Step": 5,
+       "Default": 100,
+       "Unit": "%",
+       "Scale": 3e-05,
+       "Format": "0.######"
+      },
+      {
+       "Id": "invert",
+       "Label": "Invert vertical look",
+       "Hint": "Moving the mouse up looks down.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "mnk_invert_y": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "mnk_invert_y": "true"
+         }
+        }
+       ]
+      },
+      {
+       "Id": "fov",
+       "Label": "Field of view",
+       "Hint": "How wide the everyday camera sees. The game's own value is 80; aiming keeps its zoom.",
+       "Kind": "slider",
+       "Key": "gowj_fov",
+       "Minimum": 60,
+       "Maximum": 120,
+       "Step": 5,
+       "Default": 80,
+       "Unit": "°",
+       "Scale": 1,
+       "Format": "0.####"
+      }
+     ],
+     "PosixNote": "In the game F1 releases the mouse."
+    },
+    {
+     "Title": "Movement keys",
+     "Settings": [
+      {
+       "Id": "bind_forward",
+       "Label": "Move forward",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_forward",
+       "DefaultText": "W"
+      },
+      {
+       "Id": "bind_backward",
+       "Label": "Move backward",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_backward",
+       "DefaultText": "S"
+      },
+      {
+       "Id": "bind_left",
+       "Label": "Move left",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_left",
+       "DefaultText": "A"
+      },
+      {
+       "Id": "bind_right",
+       "Label": "Move right",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_right",
+       "DefaultText": "D"
+      },
+      {
+       "Id": "bind_action",
+       "Label": "Cover, vault, roll, sprint",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_action",
+       "DefaultText": "SpaceBar"
+      },
+      {
+       "Id": "bind_crouch",
+       "Label": "Crouch",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_crouch",
+       "DefaultText": "LeftControl,C"
+      },
+      {
+       "Id": "bind_walk",
+       "Label": "Walk",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_walk",
+       "DefaultText": "Z"
+      }
+     ]
+    },
+    {
+     "Title": "Combat keys",
+     "Settings": [
+      {
+       "Id": "bind_fire",
+       "Label": "Fire",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_fire",
+       "DefaultText": "LeftMouseButton"
+      },
+      {
+       "Id": "bind_aim",
+       "Label": "Aim",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_aim",
+       "DefaultText": "RightMouseButton"
+      },
+      {
+       "Id": "bind_melee",
+       "Label": "Melee, execute",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_melee",
+       "DefaultText": "F,V"
+      },
+      {
+       "Id": "bind_reload",
+       "Label": "Reload",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_reload",
+       "DefaultText": "R,ThumbMouseButton"
+      },
+      {
+       "Id": "bind_zoom",
+       "Label": "Zoom",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_zoom",
+       "DefaultText": "T,MiddleMouseButton"
+      },
+      {
+       "Id": "bind_swap_weapon",
+       "Label": "Swap weapons",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_swap_weapon",
+       "DefaultText": "One,MouseScrollUp,MouseScrollDown"
+      },
+      {
+       "Id": "bind_grenade",
+       "Label": "Grenade",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_grenade",
+       "DefaultText": "Two"
+      },
+      {
+       "Id": "bind_pickup",
+       "Label": "Pick up, revive, use",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_pickup",
+       "DefaultText": "E"
+      },
+      {
+       "Id": "bind_poi",
+       "Label": "Look at point of interest",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_poi",
+       "DefaultText": "Q"
+      },
+      {
+       "Id": "bind_tactical",
+       "Label": "Tactical command",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_tactical",
+       "DefaultText": "H"
+      },
+      {
+       "Id": "bind_weapon1",
+       "Label": "Weapon slot 1",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_weapon1",
+       "DefaultText": "Three"
+      },
+      {
+       "Id": "bind_weapon2",
+       "Label": "Weapon slot 2",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_weapon2",
+       "DefaultText": "Four"
+      },
+      {
+       "Id": "bind_scoreboard",
+       "Label": "Scoreboard",
+       "Hint": "Click, then press a key or mouse button. Right-click adds another one, Delete clears it, Esc cancels.",
+       "Kind": "keys",
+       "Key": "bind_scoreboard",
+       "DefaultText": "Slash"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "PosixRenderer": "Vulkan / native",
+ "PosixStart": "gowj"
+}

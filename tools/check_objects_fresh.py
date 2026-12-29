@@ -39,7 +39,7 @@ def main(argv):
         if not name.endswith(".cpp"):
             continue
         src = os.path.join(gen, name)
-        obj = os.path.join(objs, name + ".obj")
+        obj = os.path.join(objs, name + (".obj" if os.name == "nt" else ".o"))
         if not os.path.exists(obj):
             stale.append((name, "no object at all"))
             continue

@@ -1,0 +1,42 @@
+Linux and macOS: list folders alphabetically, as the Xbox disc and Windows do; readdir has no order of its own, and the
+game reads its file tables in the order of the listing. Folders are recognised by stat, since d_type is unknown on some
+file systems.
+
+diff --git a/src/core/filesystem_posix.cpp b/src/core/filesystem_posix.cpp
+--- a/src/core/filesystem_posix.cpp
++++ b/src/core/filesystem_posix.cpp
+@@ -9,6 +9,8 @@
+  * @modified    Tom Clay & Rien Gupta, 2026 - Adapted for ReXGlue runtime (POSIX + macOS)
+  */
+ 
++#include <algorithm>
++#include <cctype>
+ #include <assert.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -289,7 +291,8 @@
+     info.access_timestamp = convertUnixtimeToWinFiletime(st.st_atime);
+     info.write_timestamp = convertUnixtimeToWinFiletime(st.st_mtime);
+     info.path = path;
+-    if (ent->d_type == DT_DIR) {
++    // Not d_type: it is unknown on some file systems, and a link to a folder is a folder here.
++    if (S_ISDIR(st.st_mode)) {
+       info.type = FileInfo::Type::kDirectory;
+       info.total_size = 0;
+     } else {
+@@ -299,6 +302,15 @@
+     result.push_back(info);
+   }
+   closedir(dir);
++  // readdir has no order of its own. Discs and NTFS list a folder alphabetically without regard to case, and
++  // games build their file tables from that order.
++  std::sort(result.begin(), result.end(), [](const FileInfo& a, const FileInfo& b) {
++    const std::string& x = a.name.native();
++    const std::string& y = b.name.native();
++    return std::lexicographical_compare(x.begin(), x.end(), y.begin(), y.end(), [](unsigned char c, unsigned char d) {
++      return std::toupper(c) < std::toupper(d);
++    });
++  });
+   return result;
+ }
+ 

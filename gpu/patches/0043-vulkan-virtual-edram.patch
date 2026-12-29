@@ -1,0 +1,61 @@
+The virtual EDRAM patch gave GetRectangles one more parameter. The Vulkan backend, which the Windows build of
+this game leaves out, has to pass it too.
+
+diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+index 0298f062..e57d7a10 100644
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -4635,7 +4635,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+       }
+       Transfer::Rectangle transfer_rectangles[Transfer::kMaxRectanglesWithCutout];
+       uint32_t transfer_rectangle_count = transfer.GetRectangles(
+-          dest_rt_key.base_tiles, dest_rt_key.pitch_tiles_at_32bpp, dest_rt_key.msaa_samples, false,
++          edram_tile_count(), dest_rt_key.base_tiles, dest_rt_key.pitch_tiles_at_32bpp, dest_rt_key.msaa_samples, false,
+           transfer_rectangles, resolve_clear_rectangle);
+       assert_not_zero(transfer_rectangle_count);
+       HostDepthStoreRectangleConstant host_depth_store_rectangle_constant;
+@@ -4894,7 +4894,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+                                                ? TransferMode::kDepthToStencilBit
+                                                : TransferMode::kColorToStencilBit;
+             stencil_clear_rectangle_count += transfer.GetRectangles(
+-                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++                edram_tile_count(), dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+                 nullptr, resolve_clear_rectangle);
+           } else {
+             if (dest_rt_key.is_depth) {
+@@ -4980,7 +4980,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+         for (const Transfer& transfer : current_transfers) {
+           Transfer::Rectangle transfer_stencil_clear_rectangles[Transfer::kMaxRectanglesWithCutout];
+           uint32_t transfer_stencil_clear_rectangle_count = transfer.GetRectangles(
+-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++              edram_tile_count(), dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+               transfer_stencil_clear_rectangles, resolve_clear_rectangle);
+           for (uint32_t j = 0; j < transfer_stencil_clear_rectangle_count; ++j) {
+             const Transfer::Rectangle& stencil_clear_rectangle =
+@@ -5028,7 +5028,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+         // Will be merging transfers from the same source into one mesh.
+         auto it_merged_first = it, it_merged_last = it;
+         uint32_t transfer_rectangle_count = transfer_invocation_first.transfer.GetRectangles(
+-            dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++            edram_tile_count(), dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+             nullptr, resolve_clear_rectangle);
+         for (auto it_merge = std::next(it_merged_first);
+              it_merge != current_transfer_invocations_.cend(); ++it_merge) {
+@@ -5036,7 +5036,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+             break;
+           }
+           transfer_rectangle_count += it_merge->transfer.GetRectangles(
+-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++              edram_tile_count(), dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+               nullptr, resolve_clear_rectangle);
+           it_merged_last = it_merge;
+         }
+@@ -5075,7 +5075,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+         for (auto it_merged = it_merged_first; it_merged <= it_merged_last; ++it_merged) {
+           Transfer::Rectangle transfer_invocation_rectangles[Transfer::kMaxRectanglesWithCutout];
+           uint32_t transfer_invocation_rectangle_count = it_merged->transfer.GetRectangles(
+-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++              edram_tile_count(), dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+               transfer_invocation_rectangles, resolve_clear_rectangle);
+           assert_not_zero(transfer_invocation_rectangle_count);
+           for (uint32_t j = 0; j < transfer_invocation_rectangle_count; ++j) {

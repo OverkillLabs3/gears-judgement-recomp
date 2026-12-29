@@ -37,7 +37,7 @@
 
 #include "gowj_xam_input_guard.h"
 
-#include <windows.h>
+#include "gowj_platform.h"
 
 #include <atomic>
 #include <chrono>
@@ -52,7 +52,6 @@
 namespace {
 
 constexpr size_t kMaxTargets = 3;
-constexpr size_t kThunkSize = 16;
 // Long enough that a legitimate slow call never trips it, short enough that a
 // deadlock cannot stall the title: on timeout the call proceeds unlocked, which
 // is exactly today's behaviour, and the event is logged.
@@ -215,35 +214,6 @@ PPCFunc* const* Wrappers() {
   return w;
 }
 
-bool Readable(const void* p, size_t len) {
-  MEMORY_BASIC_INFORMATION mbi{};
-  if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) {
-    return false;
-  }
-  uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-  return reinterpret_cast<uintptr_t>(p) + len <= end;
-}
-
-// Follow rexruntime's `jmp <body>` export thunk to the body it dispatches to.
-PPCFunc* ResolveThunkBody(uint8_t* thunk) {
-  if (thunk[0] == 0xE9) {
-    int32_t rel = 0;
-    std::memcpy(&rel, thunk + 1, 4);
-    return reinterpret_cast<PPCFunc*>(thunk + 5 + rel);
-  }
-  if (thunk[0] == 0xFF && thunk[1] == 0x25) {
-    int32_t rel = 0;
-    std::memcpy(&rel, thunk + 2, 4);
-    uint8_t* cell = thunk + 6 + rel;
-    if (Readable(cell, 8)) {
-      void* target = nullptr;
-      std::memcpy(&target, cell, 8);
-      return reinterpret_cast<PPCFunc*>(target);
-    }
-  }
-  return nullptr;
-}
-
 }  // namespace
 
 namespace rex::glue {
@@ -274,49 +244,8 @@ void InstallXamInputGuard() {
     REXLOG_WARN("XAMINPUTGUARD counting only (GOWJ_XAM_INPUT_LOCK=0)");
   }
 
-  HMODULE mod = GetModuleHandleA("rexruntime.dll");
-  if (!mod) {
-    REXLOG_WARN("XAMINPUTGUARD rexruntime.dll not loaded, guard not installed");
-    return;
-  }
-
   size_t hits = 0;
-  for (size_t i = 0; i < kMaxTargets; ++i) {
-    uint8_t* thunk =
-        reinterpret_cast<uint8_t*>(GetProcAddress(mod, kTargets[i].export_name));
-    if (!thunk) {
-      REXLOG_WARN("XAMINPUTGUARD {} not exported", kTargets[i].export_name);
-      continue;
-    }
-    PPCFunc* body = ResolveThunkBody(thunk);
-    if (!body) {
-      REXLOG_WARN("XAMINPUTGUARD {} thunk {:#x} is not a jmp thunk",
-                  kTargets[i].export_name, reinterpret_cast<uintptr_t>(thunk));
-      continue;
-    }
-    kTargets[i].body = body;
-
-    // FF 25 00000000 imm64 -> jmp qword ptr [rip+0]; 14 bytes in a 16 byte slot.
-    DWORD old = 0;
-    if (!VirtualProtect(thunk, kThunkSize, PAGE_EXECUTE_READWRITE, &old)) {
-      REXLOG_WARN("XAMINPUTGUARD {} unprotect failed (gle={})", kTargets[i].export_name,
-                  GetLastError());
-      continue;
-    }
-    thunk[0] = 0xFF;
-    thunk[1] = 0x25;
-    std::memset(thunk + 2, 0, 4);
-    void* replacement = reinterpret_cast<void*>(Wrappers()[i]);
-    std::memcpy(thunk + 6, &replacement, 8);
-    DWORD tmp = 0;
-    VirtualProtect(thunk, kThunkSize, old, &tmp);
-    FlushInstructionCache(GetCurrentProcess(), thunk, kThunkSize);
-    ++hits;
-    REXLOG_INFO("XAMINPUTGUARD {} thunk {:#x} -> wrapper {:#x} (body {:#x})",
-                kTargets[i].export_name, reinterpret_cast<uintptr_t>(thunk),
-                reinterpret_cast<uintptr_t>(replacement),
-                reinterpret_cast<uintptr_t>(body));
-  }
+  for (size_t i = 0; i < kMaxTargets; ++i) hits += HookImport(kTargets[i].export_name, Wrappers()[i], &kTargets[i].body);
   REXLOG_INFO("XAMINPUTGUARD hooked {}/{} guest input entry points (lock={})", hits,
               kMaxTargets, g_lock_enabled);
 }
@@ -352,24 +281,8 @@ void InstallDiscErrorSilencer() {
   installed = true;
   char gate[8]{};
   if (GetEnvironmentVariableA("GOWJ_DISC_ERROR_UI", gate, sizeof(gate)) && std::strcmp(gate, "1") == 0) return;
-  HMODULE mod = GetModuleHandleA("rexruntime.dll");
-  if (!mod) return;
-  uint8_t* thunk = reinterpret_cast<uint8_t*>(GetProcAddress(mod, "__imp__XamShowDirtyDiscErrorUI"));
-  if (!thunk) {
-    REXLOG_WARN("DISCERR __imp__XamShowDirtyDiscErrorUI not exported, box not suppressed");
-    return;
-  }
-  DWORD old = 0;
-  if (!VirtualProtect(thunk, kThunkSize, PAGE_EXECUTE_READWRITE, &old)) return;
-  thunk[0] = 0xFF;
-  thunk[1] = 0x25;
-  std::memset(thunk + 2, 0, 4);
-  void* replacement = reinterpret_cast<void*>(&DiscErrorNoop);
-  std::memcpy(thunk + 6, &replacement, 8);
-  DWORD tmp = 0;
-  VirtualProtect(thunk, kThunkSize, old, &tmp);
-  FlushInstructionCache(GetCurrentProcess(), thunk, kThunkSize);
-  REXLOG_INFO("DISCERR disc error box silenced (thunk {:#x})", reinterpret_cast<uintptr_t>(thunk));
+  if (!HookImport("__imp__XamShowDirtyDiscErrorUI", &DiscErrorNoop, nullptr)) return;
+  REXLOG_INFO("DISCERR disc error box silenced");
 }
 
 }  // namespace rex::glue
