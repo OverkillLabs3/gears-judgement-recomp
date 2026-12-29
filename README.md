@@ -1,17 +1,15 @@
 # Gears of War: Judgment for PC
 
-A native build of **Gears of War: Judgment** (Xbox 360, People Can Fly, 2013) for Windows, with experimental versions for
-Linux and macOS, made by statically recompiling the original game code and running it on an emulated Xbox 360
-graphics and system layer (the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk)).
+![Gears of War: Judgment running on Windows with path tracing](docs/screenshot.jpg)
 
-It is not an emulator running the game code: the game's PowerPC program is translated to C++ ahead of
-time and compiled into a normal program. On top of that this project adds
-a keyboard and mouse scheme with proper mouse look, an unlockable frame rate, SMAA and FSR
-image processing, automatic quality selection and a number of fixes. See [docs/FEATURES.md](docs/FEATURES.md).
+**Gears of War: Judgment for Xbox 360, running natively on Windows, with experimental versions for Linux and macOS.**
+
+The game's own program is translated to C++ ahead of time and compiled into a normal program, so it is not an emulator running the
+game code. On top of that come path tracing, DLSS, FSR and XeSS, frame generation, HDR, ultrawide, up to 4K, real keyboard and
+mouse input, an unlocked frame rate and many fixes. See [docs/FEATURES.md](docs/FEATURES.md).
 
 > **This repository and its releases contain no game data.** You need your own copy of
-> Gears of War: Judgment for the Xbox 360. Nothing here is affiliated with or endorsed by
-> Microsoft, Epic Games or People Can Fly.
+> Gears of War: Judgment for the Xbox 360.
 
 **Status: early release.** The single-player campaign boots and plays, but testing so far has
 mostly covered the early part of it. Multiplayer and online features are not supported. Please read
@@ -59,6 +57,7 @@ your game folder and press **Play**.
 
 - It needs a graphics card with a current Vulkan driver and a distribution with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Arch).
   It was played on an AMD card with Mesa's RADV driver; other cards are untested.
+- There is a package for ARM too (`aarch64`). It was built and starts, but nobody has played it yet.
 - Settings, saves and logs are in the folder `data` next to the file, or in `~/.local/share/GearsOfWarJudgment` if nothing
   can be written there.
 - The first start compiles the shaders of the whole game in the background. A line at the bottom of the picture shows how far
@@ -150,10 +149,10 @@ keyboard, controller or playstation).
 
 ## Known issues
 
-- **Only tested on one PC** (Ryzen 7 5800X3D, RTX 5070 Ti, Windows 11). AMD and Intel graphics and
+- **On Windows only tested on one PC** (Ryzen 7 5800X3D, RTX 5070 Ti, Windows 11). AMD and Intel graphics and
   handheld PCs are untested. They should pick lower quality settings automatically, but expect
   rough edges and please report what you see.
-- **CPU limited.** About 90 to 110 fps unlocked on a Ryzen 7 5800X3D; a slower CPU gives less.
+- **The processor is often the limit.** About 80 to 220 fps unlocked without ray tracing on a Ryzen 7 5800X3D, depending on the scene; a slower CPU gives less.
 - **For an unlocked frame rate, set Frame limit to Unlocked in the launcher or the menu.** F8 in game
   does not turn off vsync, so it may stay at half your monitor's refresh rate.
 - **Unlocked can stutter or tear** without a G-Sync or FreeSync monitor. Use the 60 fps limit if so.
@@ -161,45 +160,41 @@ keyboard, controller or playstation).
   Ryzen 7 5800X3D, longer with fewer cores. You can play at once if you like. It happens again after a driver update. The cache lives in `%LOCALAPPDATA%\GearsOfWarJudgmentPC\cache` and can be several hundred MB.
 - **Small hitches in busy scenes**, about one frame in 200.
 - **Single-player campaign only.** Multiplayer and Xbox Live features are not available.
+- **Some help texts name controller buttons** when you play with the keyboard. Films are skipped with **Tab**.
 - **Menus have no mouse cursor.** The game was not designed for one; the mouse moves the selection.
 - Thin, distant geometry (antennas, wires) can shimmer without DLSS, FSR or XeSS.
 - **Path tracing is heavy.** Scenes with many fires cost the most: the burning square of the convoy ran at about 60 fps
   instead of 90 at 4K from 720p, with drops to about 40 (RTX 5070 Ti). *High* costs less, and **F7** switches it off.
-- The game renders at 720p by default. 1440p and 4K need a fast graphics card. *Renderer: Fast* roughly halves their cost. Unlocked, one scene of the first mission ran at 114 fps in 720p, 96 in 1440p and 71 in 4K with it (RTX 5070 Ti).
+- The game renders at 720p by default. 1440p and 4K need a fast graphics card. *Renderer: Fast*, the default, roughly halves their cost. Unlocked, one scene of the first mission ran at 114 fps in 720p, 96 in 1440p and 71 in 4K with it (RTX 5070 Ti).
 - FSR 4, Anti-Lag 2, XeLL and XeSS on Intel cards are built in but were never run on such a card; the development PC has an RTX 5070 Ti.
 - Upscalers other than FSR 1, frame generation, HDR, low latency and ray tracing are only in the Windows version.
 
 ## Building from source
 
-See **[BUILDING.md](BUILDING.md)** for the full steps. In short, you provide two things:
-
-- **`default.xex`** from your own copy of the game (the retail Xbox 360 disc version, title ID
-  `4D530A26`), placed at `game/default.xex` in the repository folder
-- the **[ReXGlue SDK](https://github.com/rexglue/rexglue-sdk)** (Windows x64, version 0.10.0.9-dev)
-
-then run `scripts\build.ps1 -Sdk <sdk folder>`. The recompiled game code is generated on your machine
-from your `default.xex` and is not part of this repository.
+See **[BUILDING.md](BUILDING.md)** for Windows, Linux and macOS. You need `default.xex` from your own copy of the game: the
+translated game code is made from it on your machine and is not part of this repository.
 
 ## Reporting problems
 
 Open an issue and attach the newest file from the `logs` folder next to the program (and
 `gowj_crash.log` if there is one). Say which graphics card and system you use.
 
-## License
-
-The source code in this repository is under the BSD 3-Clause license ([LICENSE](LICENSE)). Third-party
-components keep their own licenses ([THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)). The license does not
-cover the game itself, which belongs to its owners and is not included.
-
 ## Credits
 
-- [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk), the runtime this builds on, which is derived
-  from the [Xenia](https://github.com/xenia-project/xenia) project.
-- [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) for the idea and the recompilation approach.
-- NVIDIA DLSS and Reflex, AMD FidelityFX and Anti-Lag 2, Intel XeSS and XeLL
-- AMD FidelityFX Super Resolution 1.0 and SMAA (Jimenez et al.), see
-  [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
-- The Low level engine settings follow the community low-end "Coalesced_INT" mod for Xenia from ModDB. The
-  values are applied to your own game files at run time; no game file and no file of that mod is shipped.
-- The xenia-canary community patch set for this title (film grain, FXAA and resolution-scaling
-  fixes), re-implemented here as switchable settings.
+Built on the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk), which comes from the [Xenia](https://github.com/xenia-project/xenia)
+project. The idea and the way of recompiling come from [XenonRecomp](https://github.com/hedge-dev/XenonRecomp).
+
+A large part of the fast renderer comes from the ports of [Gears of War 3](https://github.com/Flippage/gears-of-war-3-recomp) and
+[Gears of War 2](https://github.com/santiquiroz/gears-of-war-2-pc-port).
+
+The switches for film grain, FXAA and the resolution fix follow the patches of xenia-canary for this game, and the Low level follows
+the community mod "Coalesced_INT" from ModDB. No file of either is included.
+
+Also used: NVIDIA DLSS, Reflex and Real-Time Denoisers, AMD FidelityFX and Anti-Lag 2, Intel XeSS and XeLL, SMAA.
+
+## License
+
+BSD 3-Clause ([LICENSE](LICENSE)). Third-party components keep their own licenses ([THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)).
+
+Gears of War is a trademark and copyright of its owners. This project is not affiliated with or endorsed by them, and the license does
+not cover the game.

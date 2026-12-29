@@ -7,23 +7,36 @@ The source code is in this repository.
 **Downloads:**
 - Windows: `GearsOfWarJudgment-PC-v0.3.0.zip`
 - Linux (experimental): `GearsOfWarJudgment-0.3.0-x86_64.AppImage`
+- Linux on ARM (experimental, never played): `GearsOfWarJudgment-0.3.0-aarch64.AppImage`
 - macOS on Apple silicon (experimental): `GearsOfWarJudgment-0.3.0-macos.dmg`
 
 `SHA256SUMS.txt` covers all of them. No game files are included: you need your own copy of the retail game.
 
+![New in this version: path tracing, HDR, up to 4K, new launcher, ray tracing, neural rendering, DLSS, FSR 4, XeSS, frame generation, low latency, ultrawide, much faster, menu and overlay](https://raw.githubusercontent.com/OverkillLabs3/gears-judgement-recomp/main/docs/new-in-0.3.0.jpg)
+
 ## Highlights
 
-- **Path tracing and ray tracing.** *Path traced* takes the painted light out of the levels and works all of it out live, from the original lamps, the sun, the sky and fire. *Low*, *High* and *Ultra* add traced bounces, reflections, shadows, glass and water to the original light. For every card with hardware ray tracing. Off by default, **F7** compares.
-- **DLSS, FSR and XeSS**, with frame generation, low latency modes and HDR.
-- **Much faster.** The new Fast renderer is the default on AMD, Intel and NVIDIA, and the shaders of the whole game are prepared before you play.
-- **New launcher.** The same one as in the other ports: every setting and key in one window, with Play, and updates from inside it.
-- **Linux and macOS (experimental).** An AppImage for Linux and an app for Macs with Apple silicon.
+- **Path tracing** (experimental). The painted light is taken out of the levels, and all of it is worked out live from the original lamps, the sun, the sky and fire.
+- **Ray tracing** (experimental) in three lighter levels, *Low*, *High* and *Ultra*: global illumination, reflections, shadows, ambient occlusion, glass and water. For every card with hardware ray tracing, **F7** compares.
+- **Neural rendering** (experimental): DLSS 5 with your own NVIDIA file.
+- **DLSS, FSR 4 / 3.1 and XeSS.** *Auto* picks the best one for your card.
+- **Frame generation:** DLSS 2x, 3x and 4x on GeForce RTX, FSR on every card.
+- **Low latency** with NVIDIA Reflex, AMD Anti-Lag 2 and Intel XeLL.
+- **HDR.** Fire, sparks and lamps use the brightness of an HDR screen.
+- **Up to 4K** with correct colours.
+- **Ultrawide:** 21:9, 32:9 and 16:10.
+- **Much faster.** The new Fast renderer is the default, and the shaders of the whole game are prepared ahead.
+- **New launcher:** every setting and key in one window, with updates from inside it.
+- **In-game menu** on **Insert** and **performance overlay** on **F12**.
+- **Linux and macOS** (experimental): an AppImage for Linux and an app for Macs with Apple silicon.
+
+Ray and path tracing, neural rendering, DLSS, FSR 2 to 4, XeSS, frame generation, HDR, Reflex, Anti-Lag 2 and XeLL are in the Windows version only.
 
 ## Changelog
 
 ### 0.3.0
-- **New: path tracing**, in the launcher and the menu as **Ray tracing quality**, **Path traced**. NVIDIA's Real-Time Denoisers take the noise out, on the cards of every maker.
-- **New: ray tracing** with global illumination, reflections, shadows, ambient occlusion, glass and water, and rooms lit by fire and gunshots. GeForce RTX, Radeon RX 6000, Intel Arc or newer.
+- **New: path tracing**, experimental, in the launcher and the menu as **Ray tracing quality**, **Path traced**. NVIDIA's Real-Time Denoisers take the noise out, on the cards of every maker.
+- **New: ray tracing**, experimental, with global illumination, reflections, shadows, ambient occlusion, glass and water, and rooms lit by fire and gunshots. GeForce RTX, Radeon RX 6000, Intel Arc or newer.
 - **New: F10** takes two pictures of the same view, without and with ray tracing, into the folder `screenshots`.
 - **New: upscaling** with DLSS, FSR 4 / 3.1 and XeSS. *Auto* picks the best one for your card and stays off on integrated graphics.
 - **New: frame generation** with DLSS 2x, 3x and 4x on GeForce RTX, and FSR on every card.
@@ -64,6 +77,7 @@ Extract over your existing folder and delete `Graphics Settings.exe`. Your `conf
 - Path tracing is heavy. In a scene with many fires it ran at about 60 instead of 90 FPS at 4K from 720p (RTX 5070 Ti), with drops to about 40. *High* costs less.
 - With path tracing the brightness of places and characters is close to the original, not the same.
 - **The Linux and macOS versions are experimental.** Each was tested on one computer only. Crashes, wrong graphics and low frame rates are possible, and other systems may not work at all.
+- **Linux on ARM has never been played by anyone.** The package was built and starts, and that is all that is known. Reports are welcome.
 - Linux and macOS: upscalers other than the built-in one, frame generation, HDR and ray tracing are only in the Windows version.
 - macOS: the first start prepares the shaders in the background, for about 20 minutes on an M1. You can play meanwhile. A MacBook has no Insert key: the settings are in the launcher.
 - macOS: the app is not notarized: after the first blocked start, use **System Settings**, **Privacy & Security**, **Open Anyway**.

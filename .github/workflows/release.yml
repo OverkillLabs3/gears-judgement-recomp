@@ -109,5 +109,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd packages && find . -type f \( -name '*.AppImage' -o -name '*.dmg' \) -exec sha256sum {} + > SHA256SUMS.txt)
-          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md
           find packages -type f -exec gh release upload "$GITHUB_REF_NAME" --clobber {} +

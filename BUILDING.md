@@ -73,7 +73,7 @@ CMake and Ninja must be on your `PATH`. (The Visual Studio installer can install
 
 `gpu\patches` holds fixes for the two ReXGlue libraries: working occlusion queries (lights no longer
 shine through walls), fewer stalls when a new pipeline is needed, a save fix and a crash fix, less processor work per draw,
-correct colours at 1440p, and the fast renderer that **Renderer** in the settings window turns on. They only
+correct colours at 1440p, and the fast renderer, which is the default (**Renderer** in the launcher). They only
 reach the game when `build-gpu.ps1` is run **before** `build.ps1`, as described in the next section.
 Without it the game still builds and runs, with the stock libraries and without those fixes.
 
@@ -88,7 +88,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-gpu.ps1
 ```
 
 It clones the ReXGlue SDK at the tested commit (`923c1a5`) into `out\gpu-build`, applies the patches,
-fetches the public NVIDIA DLSS, AMD FidelityFX and Intel XeSS SDKs, and builds `rexruntime.dll` and
+fetches the public NVIDIA DLSS, AMD FidelityFX and Intel XeSS SDKs and NVIDIA's Real-Time Denoisers, and builds `rexruntime.dll` and
 `rexgpu-xenos.dll` into `out\gpu`. The first run needs about 3 GB of disk space and 10 to 20 minutes.
 The same step copies the vendors' signed libraries for DLSS, FSR, XeSS and XeLL into `out\gpu`. `build.ps1` then packs
 the two plugin DLLs into the game exe and puts the vendors' libraries next to it. Without this step the game
