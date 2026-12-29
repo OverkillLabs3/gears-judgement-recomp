@@ -1,0 +1,14 @@
+The vertical blank wait used the shared output pointer after unlocking the mutex, while other threads
+may replace it. Wait on the local reference instead. From https://github.com/rexglue/rexglue-sdk/pull/746
+
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -1648,7 +1648,7 @@
+     {
+       Microsoft::WRL::ComPtr<IDXGIOutput> dxgi_output = dxgi_ui_tick_output_;
+       dxgi_ui_tick_lock.unlock();
+-      wait_succeeded = SUCCEEDED(dxgi_ui_tick_output_->WaitForVBlank());
++      wait_succeeded = SUCCEEDED(dxgi_output->WaitForVBlank());
+     }
+     dxgi_ui_tick_lock.lock();
+     if (wait_succeeded) {

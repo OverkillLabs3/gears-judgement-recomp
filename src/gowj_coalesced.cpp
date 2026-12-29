@@ -24,6 +24,10 @@ REXCVAR_DEFINE_STRING(gowj_draw_distance, "auto", "gfx",
                       "How far the game draws objects: auto (the quality level chooses: Low 50%, Medium 75%, "
                       "High the game's own distance; shorter is a large speed-up on slow PCs), or a factor "
                       "of the game's own distance (0.4 short ... 1.0 stock ... 1.5 far).");
+REXCVAR_DEFINE_STRING(gowj_detail, "original", "gfx",
+                      "Scene detail: original (the console's limits) or high (finer lightmaps, shadows and "
+                      "speculars, decals and shadows visible farther away). The difference is small and it can "
+                      "cause short hitches.");
 REXCVAR_DEFINE_BOOL(gowj_mouse_camera, true, "input", "Mouse-friendly camera: no automatic pitch re-centring, no engine mouse smoothing, and the engine's on-screen debug messages off.");
 REXCVAR_DEFINE_BOOL(gowj_skip_logos, false, "gfx", "Skip the startup logo movie (saves about 15 seconds per launch).");
 REXCVAR_DEFINE_INT32(gowj_fov, 0, "gfx",
@@ -251,6 +255,29 @@ void AddPcGraphics(std::vector<Edit>* e) {
   // The streaming pool was sized for the console's 512 MB; a larger one keeps more detail resident
   // (frame rate was unchanged in the benchmark scene).
   e->push_back({Edit::kSet, kEngine, "TextureStreaming", "PoolSize", "256"});
+}
+
+// Limits that kept the console inside its memory and fill rate. Shadow map sizes stay: larger ones do
+// not fit the 10 MB of video memory the game lays its render targets out in.
+void AddHighDetail(std::vector<Edit>* e) {
+  static const struct { const char* section; const char* key; const char* value; } kSet[] = {
+      {"SystemSettings", "ShadowTexelsPerPixel", "2.0"},      // 1.27: sharper character shadows
+      {"SystemSettings", "MinShadowResolution", "128"},       // 64
+      {"SystemSettings", "ShadowFadeResolution", "64"},       // 128: shadows stay visible twice as far
+      {"SystemSettings", "PreShadowFadeResolution", "8"},     // 16
+      {"SystemSettings", "PreShadowResolutionFactor", "1.0"}, // 0.5
+      {"SystemSettings", "DecalCullDistanceScale", "2.0"},    // 1.0
+      {"SystemSettings", "SkeletalMeshLODBias", "-1"},        // 0
+      {"SystemSettings", "ParticleLODBias", "-1"},            // 0
+      {"TextureStreaming", "LightmapStreamingFactor", "1.0"}, // 0.04: the baked lighting was streamed in blurred
+      {"TextureStreaming", "ShadowmapStreamingFactor", "1.0"},
+  };
+  for (const auto& s : kSet) e->push_back({Edit::kSet, kEngine, s.section, s.key, s.value});
+  for (const char* group : {"TEXTUREGROUP_WorldSpecular", "TEXTUREGROUP_VehicleSpecular", "TEXTUREGROUP_CharacterSpecular",
+                            "TEXTUREGROUP_WeaponSpecular"})
+    e->push_back({Edit::kReplaceSub, kEngine, "SystemSettings", group, "MinMagFilter=linear|MinMagFilter=aniso"});
+  for (const char* group : {"TEXTUREGROUP_WorldSpecular", "TEXTUREGROUP_VehicleSpecular", "TEXTUREGROUP_Effects"})
+    e->push_back({Edit::kReplaceSub, kEngine, "SystemSettings", group, "LODBias=1|LODBias=0"});
 }
 
 // Loading-screen tips name pad buttons in parentheses: "press (X) to revive a downed squadmate".
@@ -565,6 +592,10 @@ CoalescedResult PrepareCoalescedOverrides(const std::filesystem::path& game_root
     AddPcGraphics(&edits);
     groups += "pc-graphics ";
   }
+  if (options.high_detail && !skipped("detail")) {
+    AddHighDetail(&edits);
+    groups += "high-detail ";
+  }
   if (options.pc_bindings && !skipped("bind")) {
     AddBindings(&edits, options);
     groups += "bindings ";
@@ -721,6 +752,10 @@ CoalescedOptions OptionsFromConfig(const std::filesystem::path& config, bool low
   CoalescedOptions o;
   o.low_end = low_end;
   o.pc_graphics = pc_graphics;
+  {
+    const std::string detail = config.empty() ? std::string() : ReadTomlValue(config, "gowj_detail");
+    o.high_detail = detail == "high";
+  }
   {
     const std::string mq = config.empty() ? std::string() : ReadTomlValue(config, "gowj_mouse_camera");
     o.mouse_qol = mq != "false";

@@ -1,0 +1,97 @@
+Descriptors of deleted textures are released once the GPU has finished with them. A slot reused earlier could
+show a wrong texture in draws already recorded. The idea is from gears-of-war-2-pc-port, sdk/patches/0115; the
+deferral itself is written out here because that project has it in its texture pack patch.
+
+diff --git a/include/rex/graphics/d3d12/texture_cache.h b/include/rex/graphics/d3d12/texture_cache.h
+index fae1448b..171fb10d 100644
+--- a/include/rex/graphics/d3d12/texture_cache.h
++++ b/include/rex/graphics/d3d12/texture_cache.h
+@@ -12,6 +12,7 @@
+ #pragma once
+ 
+ #include <array>
++#include <deque>
+ #include <functional>
+ #include <memory>
+ #include <unordered_map>
+@@ -86,6 +87,7 @@ class D3D12TextureCache final : public TextureCache {
+ 
+   void ClearCache() override;
+ 
++  void CompletedSubmissionUpdated(uint64_t completed_submission_index) override;
+   void BeginSubmission(uint64_t new_submission_index) override;
+   void BeginFrame() override;
+   void EndFrame();
+@@ -407,6 +409,7 @@ class D3D12TextureCache final : public TextureCache {
+   uint32_t FindOrCreateTextureDescriptor(D3D12Texture& texture, xenos::DataDimension dimension,
+                                          bool is_signed, uint32_t host_swizzle);
+   void ReleaseTextureDescriptor(uint32_t descriptor_index);
++  void ReleaseRetiredTextureDescriptors(uint64_t completed_submission_index);
+   D3D12_CPU_DESCRIPTOR_HANDLE GetTextureDescriptorCPUHandle(uint32_t descriptor_index) const;
+ 
+   size_t GetScaledResolveBufferCount() const {
+@@ -470,6 +473,8 @@ class D3D12TextureCache final : public TextureCache {
+   uint32_t srv_descriptor_cache_allocated_;
+   // Indices of cached descriptors used by deleted textures, for reuse.
+   std::vector<uint32_t> srv_descriptor_cache_free_;
++  // Descriptors of deleted textures, with the submission that may still read them.
++  std::deque<std::pair<uint64_t, uint32_t>> retired_srv_descriptors_;
+ 
+   enum class NullSRVDescriptorIndex {
+     k2DArray,
+diff --git a/src/graphics/d3d12/texture_cache.cpp b/src/graphics/d3d12/texture_cache.cpp
+index 7c8b7521..093e1433 100644
+--- a/src/graphics/d3d12/texture_cache.cpp
++++ b/src/graphics/d3d12/texture_cache.cpp
+@@ -377,6 +377,7 @@ D3D12TextureCache::~D3D12TextureCache() {
+   // While the texture descriptor cache still exists (referenced by
+   // ~D3D12Texture), destroy all textures.
+   DestroyAllTextures(true);
++  ReleaseRetiredTextureDescriptors(UINT64_MAX);
+ 
+   // First release the buffers to detach them from the heaps.
+   for (std::unique_ptr<ScaledResolveVirtualBuffer>& scaled_resolve_buffer_ptr :
+@@ -647,6 +648,7 @@ bool D3D12TextureCache::Initialize() {
+ 
+ void D3D12TextureCache::ClearCache() {
+   TextureCache::ClearCache();
++  ReleaseRetiredTextureDescriptors(UINT64_MAX);
+ 
+   // Clear texture descriptor cache.
+   srv_descriptor_cache_free_.clear();
+@@ -654,6 +656,19 @@ void D3D12TextureCache::ClearCache() {
+   srv_descriptor_cache_.clear();
+ }
+ 
++void D3D12TextureCache::ReleaseRetiredTextureDescriptors(uint64_t completed_submission_index) {
++  while (!retired_srv_descriptors_.empty() &&
++         retired_srv_descriptors_.front().first <= completed_submission_index) {
++    ReleaseTextureDescriptor(retired_srv_descriptors_.front().second);
++    retired_srv_descriptors_.pop_front();
++  }
++}
++
++void D3D12TextureCache::CompletedSubmissionUpdated(uint64_t completed_submission_index) {
++  TextureCache::CompletedSubmissionUpdated(completed_submission_index);
++  ReleaseRetiredTextureDescriptors(completed_submission_index);
++}
++
+ void D3D12TextureCache::BeginSubmission(uint64_t new_submission_index) {
+   TextureCache::BeginSubmission(new_submission_index);
+ 
+@@ -1438,8 +1453,14 @@ D3D12TextureCache::D3D12Texture::D3D12Texture(D3D12TextureCache& texture_cache,
+ 
+ D3D12TextureCache::D3D12Texture::~D3D12Texture() {
+   auto& d3d12_texture_cache = static_cast<D3D12TextureCache&>(texture_cache());
++  // Release it later: a descriptor freed here can still be read by
++  // submissions already recorded (bindless indices persisted in constant buffers
++  // are not sealed by MarkAsUsed), and freeing it at once lets the next texture
++  // reuse the slot under those draws. Issue #44: blue/white weapons at
++  // resolution_scale 2 with the frame rate uncapped, when eviction churns.
++  const uint64_t submission = d3d12_texture_cache.command_processor_.GetCurrentSubmission();
+   for (const auto& descriptor_pair : srv_descriptors_) {
+-    d3d12_texture_cache.ReleaseTextureDescriptor(descriptor_pair.second);
++    d3d12_texture_cache.retired_srv_descriptors_.emplace_back(submission, descriptor_pair.second);
+   }
+ }
+ 

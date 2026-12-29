@@ -68,6 +68,14 @@ CMake and Ninja must be on your `PATH`. (The Visual Studio installer can install
 
 `-Clean` deletes `generated\` and `out\` first for a from-scratch build.
 
+## The patched SDK libraries (needed for a release build)
+
+`gpu\patches` holds fixes for the two ReXGlue libraries: working occlusion queries (lights no longer
+shine through walls), fewer stalls when a new pipeline is needed, a save fix and a crash fix, less processor work per draw,
+correct colours at 1440p, and the fast renderer that **Renderer** in the settings window turns on. They only
+reach the game when `build-gpu.ps1` is run **before** `build.ps1`, as described in the next section.
+Without it the game still builds and runs, with the stock libraries and without those fixes.
+
 ## Optional: DLSS and FSR upscalers (GPU plugin, switched off in this release)
 
 The upscalers are switched off in the game (`kTemporalUpscalers` in `src/gowj_quality.h`) and their libraries are not packed. The plugin still builds with them for development. The stock ReXGlue graphics plugin knows nothing about upscalers. The repository carries a patch set

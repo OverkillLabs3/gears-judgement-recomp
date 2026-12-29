@@ -41,6 +41,11 @@ present_letterbox = false
 #   d3d12_pipeline_creation_threads, render_target_path_d3d12 ("rov"), gowj_smaa, gowj_fsr.
 gowj_quality = "auto"
 
+# auto = the standard renderer. native = experimental and faster: the game's render targets are
+# ordinary textures instead of a model of the console's 10 MB of video memory. Try it when the
+# graphics card is the limit; go back to auto if lighting or effects look wrong.
+gowj_renderer = "auto"
+
 # Anti-aliasing is done by SMAA in the final-image pass (gowj_smaa), so the runtime's own
 # FXAA stays off.
 swap_post_effect = "none"
@@ -152,6 +157,10 @@ gowj_prompts = "auto"
 # Draw distance: auto = the quality level chooses (Low 50%, Medium 75%, High the game's own distance;
 # shorter is a large speed-up on slow PCs). Or a factor in quotes: "0.4" short, "1.0" the game's own, "1.5" far.
 gowj_draw_distance = "auto"
+
+# Scene detail: "original" keeps the console's limits. "high" uses finer lightmaps, shadows and speculars and shows
+# decals and shadows farther away. The difference is small and it can cause short hitches.
+gowj_detail = "original"
 
 # Comfort. gowj_fov: field of view in degrees for the normal camera modes (stock 80, 0 =
 # leave alone); aiming keeps its own zoom. gowj_no_camera_shake removes the roadie-run shake.

@@ -101,6 +101,22 @@ bool SafeBE32(const uint8_t* p, uint32_t* out) {
   }
 }
 
+// Copies a printable name of at most 23 characters. The entry can end at the end of its page, and
+// the game can free the page while it is read, so every byte is read inside the guard (checking
+// the first four and reading the rest unguarded crashed the game, most often in Spanish).
+size_t SafeName(const uint8_t* n, char (&out)[24]) {
+  __try {
+    size_t len = 0;
+    while (len < 24 && n[len] >= 32 && n[len] < 127) {
+      out[len] = char(n[len]);
+      ++len;
+    }
+    return (len == 0 || len >= 24 || n[len] != 0) ? 0 : len;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return 0;
+  }
+}
+
 // The keys to watch come from the player's bindings (GOWJ_NATIVE_KEYS, set from gowj.toml at
 // startup); this fallback is the stock scheme so a missing variable still gives a working game.
 std::vector<KeyName> g_keys;
@@ -134,6 +150,17 @@ struct Cand {
   uint32_t addr;  // guest address of the FNameEntry
 };
 
+// The game can free a page between the VirtualQuery and the read: drop the rest of that slice.
+template <typename F>
+bool GuardedSlice(F& fn, uint8_t* begin, uint8_t* end) {
+  __try {
+    fn(begin, end);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
 // Walks committed read/write guest memory in 4 MB slices (yielding between slices).
 template <typename F>
 void ForEachSlice(uint8_t* membase, F&& fn) {
@@ -148,7 +175,7 @@ void ForEachSlice(uint8_t* membase, F&& fn) {
         (prot == PAGE_READWRITE || prot == PAGE_EXECUTE_READWRITE)) {
       for (uint8_t* slice = region; slice < region_end;) {
         uint8_t* slice_end = std::min(region_end, slice + (4u << 20));
-        fn(slice, slice_end);
+        GuardedSlice(fn, slice, slice_end);
         slice = slice_end;
         Sleep(1);
       }
@@ -263,12 +290,10 @@ void ScanOnce(uint8_t* membase) {
       }
       misses = 0;
       const uint8_t* n = membase + ent + 8;
-      uint32_t probe = 0;
-      if (!SafeBE32(n, &probe)) continue;
-      size_t len = 0;
-      while (len < 24 && n[len] >= 32 && n[len] < 127) ++len;
-      if (len == 0 || len >= 24 || n[len] != 0) continue;
-      std::string name(reinterpret_cast<const char*>(n), len);
+      char text[24];
+      const size_t len = SafeName(n, text);
+      if (len == 0) continue;
+      std::string name(text, len);
       if (want.count(name) && !got.count(name)) got[name] = idx;
     }
   }
@@ -330,12 +355,10 @@ void ScanOnce(uint8_t* membase) {
         uint32_t ent = 0;
         if (!SafeBE32(membase + base0 + i * 4, &ent) || ent < 0x00100000 || ent >= 0x90000000) continue;
         const uint8_t* nm = membase + ent + 8;
-        uint32_t probe = 0;
-        if (!SafeBE32(nm, &probe)) continue;
-        size_t len = 0;
-        while (len < 24 && nm[len] >= 32 && nm[len] < 127) ++len;
-        if (len == 0 || len >= 24 || nm[len] != 0) continue;
-        std::string name(reinterpret_cast<const char*>(nm), len);
+        char text[24];
+        const size_t len = SafeName(nm, text);
+        if (len == 0) continue;
+        std::string name(text, len);
         if (want.count(name) && !got.count(name)) got[name] = kv.first * kChunk + i;
       }
       REXLOG_INFO("NATIVEINPUT name table chunk {} found at 0x{:08X} ({} names agree)", kv.first, base0, kv.second.second);

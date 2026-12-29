@@ -1,0 +1,88 @@
+Run without sound when no audio device can be opened. The title does not expect the registration to fail and
+crashed on a null pointer about ten seconds after the start.
+
+diff --git a/src/audio/sdl/sdl_audio_system.cpp b/src/audio/sdl/sdl_audio_system.cpp
+index 68da0cf9..ce4e944b 100644
+--- a/src/audio/sdl/sdl_audio_system.cpp
++++ b/src/audio/sdl/sdl_audio_system.cpp
+@@ -9,12 +9,54 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <atomic>
++#include <chrono>
++#include <thread>
++
+ #include <rex/audio/flags.h>
+ #include <rex/audio/sdl/sdl_audio_driver.h>
+ #include <rex/audio/sdl/sdl_audio_system.h>
++#include <rex/logging.h>
+ 
+ namespace rex::audio::sdl {
+ 
++namespace {
++
++// Stands in when no output device can be opened. The title treats a failed registration as
++// impossible and dereferences null, and it paces its audio thread on finished frames, so frames are
++// taken at the rate a device would play them.
++class SilentAudioDriver final : public AudioDriver {
++ public:
++  SilentAudioDriver(memory::Memory* memory, rex::thread::Semaphore* semaphore)
++      : AudioDriver(memory), semaphore_(semaphore), thread_([this] { Run(); }) {}
++  ~SilentAudioDriver() override {
++    stopping_ = true;
++    thread_.join();
++  }
++  void SubmitFrame(uint32_t) override { ++queued_; }
++
++ private:
++  void Run() {
++    // 256 samples at 48 kHz
++    constexpr std::chrono::microseconds kFrame(5333);
++    auto next = std::chrono::steady_clock::now();
++    while (!stopping_) {
++      std::this_thread::sleep_until(next += kFrame);
++      if (queued_ > 0) {
++        --queued_;
++        semaphore_->Release(1, nullptr);
++      }
++    }
++  }
++
++  rex::thread::Semaphore* semaphore_;
++  std::atomic<int> queued_{0};
++  std::atomic<bool> stopping_{false};
++  std::thread thread_;
++};
++
++}  // namespace
++
+ std::unique_ptr<AudioSystem> SDLAudioSystem::Create(
+     runtime::FunctionDispatcher* function_dispatcher) {
+   return std::make_unique<SDLAudioSystem>(function_dispatcher);
+@@ -36,7 +78,9 @@ X_STATUS SDLAudioSystem::CreateDriver([[maybe_unused]] size_t index,
+   if (!driver->Initialize()) {
+     driver->Shutdown();
+     delete driver;
+-    return X_STATUS_UNSUCCESSFUL;
++    REXAPU_WARN("No audio device could be opened: the game runs without sound");
++    *out_driver = new SilentAudioDriver(memory_, semaphore);
++    return X_STATUS_SUCCESS;
+   }
+ 
+   *out_driver = driver;
+@@ -45,10 +89,10 @@ X_STATUS SDLAudioSystem::CreateDriver([[maybe_unused]] size_t index,
+ 
+ void SDLAudioSystem::DestroyDriver(AudioDriver* driver) {
+   assert_not_null(driver);
+-  auto sdldriver = dynamic_cast<SDLAudioDriver*>(driver);
+-  assert_not_null(sdldriver);
+-  sdldriver->Shutdown();
+-  delete sdldriver;
++  if (auto sdldriver = dynamic_cast<SDLAudioDriver*>(driver)) {
++    sdldriver->Shutdown();
++  }
++  delete driver;
+ }
+ 
+ }  // namespace rex::audio::sdl

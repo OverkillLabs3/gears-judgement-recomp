@@ -57,6 +57,21 @@ float ReadBEFloat(const uint8_t* p) {
   return f;
 }
 
+// Guarded: the game can free a page of the slice while it is being read.
+size_t FindInSlice(const uint8_t* membase, uint8_t* begin, uint8_t* end, uint8_t** out, size_t max) {
+  size_t count = 0;
+  __try {
+    for (uint8_t* it = begin; it + 4 <= end && count < max;) {
+      it = static_cast<uint8_t*>(std::memchr(it, 0x42, size_t(end - it - 3)));
+      if (!it) break;
+      if (((it - membase) & 3) == 0 && std::memcmp(it, kSig, 4) == 0) out[count++] = it;
+      ++it;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  return count;
+}
+
 // Every 4-aligned occurrence of the signature in committed read/write guest memory.
 std::vector<uint8_t*> FindSignature(uint8_t* membase) {
   std::vector<uint8_t*> hits;
@@ -71,15 +86,9 @@ std::vector<uint8_t*> FindSignature(uint8_t* membase) {
         (prot == PAGE_READWRITE || prot == PAGE_EXECUTE_READWRITE)) {
       for (uint8_t* slice = region; slice < region_end;) {
         uint8_t* slice_end = std::min(region_end, slice + (4u << 20));
-        for (uint8_t* it = slice; it + 4 <= slice_end;) {
-          it = static_cast<uint8_t*>(std::memchr(it, 0x42, size_t(slice_end - it - 3)));
-          if (!it) break;
-          if (((reinterpret_cast<uintptr_t>(it) - reinterpret_cast<uintptr_t>(membase)) & 3) == 0 &&
-              std::memcmp(it, kSig, 4) == 0) {
-            hits.push_back(it);
-          }
-          ++it;
-        }
+        uint8_t* found[256];
+        const size_t count = FindInSlice(membase, slice, slice_end, found, 256);
+        hits.insert(hits.end(), found, found + count);
         slice = slice_end;
         Sleep(1);  // yield between 4 MB slices
       }

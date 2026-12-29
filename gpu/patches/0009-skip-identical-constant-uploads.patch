@@ -1,0 +1,265 @@
+diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
+index 510aa67..53a4a3c 100644
+--- a/src/graphics/d3d12/command_processor.cpp
++++ b/src/graphics/d3d12/command_processor.cpp
+@@ -4292,8 +4292,27 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
+   }
+ 
+-  // Write the constant buffer data.
+-  if (!cbuffer_binding_system_.up_to_date) {
++  // Write the constant buffer data. Fixed-size stages first try the same-frame cache (0117): identical
++  // bytes already uploaded this frame keep their binding, so neither a pool request nor a root rewrite
++  // is needed. Returns true when the stage was satisfied from the cache.
++  auto cached_fixed_constants = [this](FixedConstantCache& cache, const uint8_t* source,
++                                       uint32_t size) {
++    return cache.frame == frame_current_ && cache.size == size &&
++           std::memcmp(cache.bytes, source, size) == 0;
++  };
++  auto remember_fixed_constants = [](FixedConstantCache& cache, uint64_t frame, const uint8_t* source,
++                                     uint32_t size) {
++    if (size > sizeof(cache.bytes)) return;
++    cache.frame = frame;
++    cache.size = size;
++    std::memcpy(cache.bytes, source, size);
++  };
++  if (!cbuffer_binding_system_.up_to_date &&
++      cached_fixed_constants(uploaded_system_constants_,
++                             reinterpret_cast<const uint8_t*>(&system_constants_),
++                             uint32_t(sizeof(system_constants_)))) {
++    cbuffer_binding_system_.up_to_date = true;
++  } else if (!cbuffer_binding_system_.up_to_date) {
+     uint8_t* system_constants = constant_buffer_pool_->Request(
+         frame_current_, sizeof(system_constants_), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
+         nullptr, nullptr, &cbuffer_binding_system_.address);
+@@ -4301,6 +4320,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+       return false;
+     }
+     std::memcpy(system_constants, &system_constants_, sizeof(system_constants_));
++    remember_fixed_constants(uploaded_system_constants_, frame_current_,
++                             reinterpret_cast<const uint8_t*>(&system_constants_),
++                             uint32_t(sizeof(system_constants_)));
+     cbuffer_binding_system_.up_to_date = true;
+     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_system_constants);
+   }
+@@ -4360,6 +4382,12 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+   }
+   if (!cbuffer_binding_bool_loop_.up_to_date) {
+     constexpr uint32_t kBoolLoopConstantsSize = (8 + 32) * sizeof(uint32_t);
++    if (cached_fixed_constants(uploaded_bool_loop_constants_,
++                               reinterpret_cast<const uint8_t*>(
++                                   &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]),
++                               kBoolLoopConstantsSize)) {
++      cbuffer_binding_bool_loop_.up_to_date = true;
++    } else {
+     uint8_t* bool_loop_constants = constant_buffer_pool_->Request(
+         frame_current_, kBoolLoopConstantsSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
+         nullptr, nullptr, &cbuffer_binding_bool_loop_.address);
+@@ -4368,11 +4396,22 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+     }
+     std::memcpy(bool_loop_constants, &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031],
+                 kBoolLoopConstantsSize);
++    remember_fixed_constants(uploaded_bool_loop_constants_, frame_current_,
++                             reinterpret_cast<const uint8_t*>(
++                                 &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]),
++                             kBoolLoopConstantsSize);
+     cbuffer_binding_bool_loop_.up_to_date = true;
+     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_bool_loop_constants);
++    }
+   }
+   if (!cbuffer_binding_fetch_.up_to_date) {
+     constexpr uint32_t kFetchConstantsSize = 32 * 6 * sizeof(uint32_t);
++    if (cached_fixed_constants(uploaded_fetch_constants_,
++                               reinterpret_cast<const uint8_t*>(
++                                   &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]),
++                               kFetchConstantsSize)) {
++      cbuffer_binding_fetch_.up_to_date = true;
++    } else {
+     uint8_t* fetch_constants = constant_buffer_pool_->Request(
+         frame_current_, kFetchConstantsSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
+         nullptr, nullptr, &cbuffer_binding_fetch_.address);
+@@ -4380,8 +4419,13 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+       return false;
+     }
+     std::memcpy(fetch_constants, &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], kFetchConstantsSize);
++    remember_fixed_constants(uploaded_fetch_constants_, frame_current_,
++                             reinterpret_cast<const uint8_t*>(
++                                 &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]),
++                             kFetchConstantsSize);
+     cbuffer_binding_fetch_.up_to_date = true;
+     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_fetch_constants);
++    }
+   }
+ 
+   //
+diff --git a/include/rex/graphics/d3d12/command_processor.h b/include/rex/graphics/d3d12/command_processor.h
+index f8501f3..32c4f38 100644
+--- a/include/rex/graphics/d3d12/command_processor.h
++++ b/include/rex/graphics/d3d12/command_processor.h
+@@ -737,6 +737,18 @@ class D3D12CommandProcessor : public CommandProcessor {
+   ConstantBufferBinding cbuffer_binding_descriptor_indices_vertex_;
+   ConstantBufferBinding cbuffer_binding_descriptor_indices_pixel_;
+ 
++  // Fixed-size constant bytes last uploaded per stage (SDK 0117): when the game rewrites identical
++  // constants within a frame, the pool request, copy and root rewrite are skipped - the allocation this
++  // frame already bound holds the same bytes. Sized for the fetch constants, the largest fixed stage.
++  struct FixedConstantCache {
++    uint64_t frame = UINT64_MAX;
++    uint32_t size = 0;
++    uint8_t bytes[768];
++  };
++  FixedConstantCache uploaded_system_constants_;
++  FixedConstantCache uploaded_bool_loop_constants_;
++  FixedConstantCache uploaded_fetch_constants_;
++
+   // Whether the latest shared memory and EDRAM buffer binding contains the
+   // shared memory UAV rather than the SRV.
+   // Separate descriptor tables for the SRV and the UAV, even though only one is
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index cd2c263..45467bc 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -7639,13 +7639,32 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+       (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferCount) - 1;
+   assert_zero(current_constant_buffers_up_to_date_ & ~kAllConstantBuffersMask);
+   if ((current_constant_buffers_up_to_date_ & kAllConstantBuffersMask) != kAllConstantBuffersMask) {
+-    current_graphics_descriptor_set_values_up_to_date_ &=
+-        ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
++    bool constants_uploaded = false;
++    auto cached_fixed_constants = [this](const FixedConstantCache& cache, const uint8_t* source,
++                                         uint32_t size) {
++      return cache.frame == frame_current_ && cache.size == size &&
++             std::memcmp(cache.bytes, source, size) == 0;
++    };
++    auto remember_fixed_constants = [](FixedConstantCache& cache, uint64_t frame,
++                                       const uint8_t* source, uint32_t size) {
++      if (size > sizeof(cache.bytes)) return;
++      cache.frame = frame;
++      cache.size = size;
++      std::memcpy(cache.bytes, source, size);
++    };
+     size_t uniform_buffer_alignment =
+         size_t(vulkan_device->properties().minUniformBufferOffsetAlignment);
+     // System constants.
+     if (!(current_constant_buffers_up_to_date_ &
+-          (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferSystem))) {
++          (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferSystem)) &&
++        cached_fixed_constants(uploaded_system_constants_,
++                               reinterpret_cast<const uint8_t*>(&system_constants_),
++                               uint32_t(sizeof(SpirvShaderTranslator::SystemConstants)))) {
++      current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                              << SpirvShaderTranslator::kConstantBufferSystem;
++    } else if (!(current_constant_buffers_up_to_date_ &
++                 (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferSystem))) {
++      constants_uploaded = true;
+       VkDescriptorBufferInfo& buffer_info =
+           current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferSystem];
+       uint8_t* mapping = uniform_buffer_pool_->Request(
+@@ -7656,6 +7675,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+       }
+       buffer_info.range = sizeof(SpirvShaderTranslator::SystemConstants);
+       std::memcpy(mapping, &system_constants_, sizeof(SpirvShaderTranslator::SystemConstants));
++      remember_fixed_constants(uploaded_system_constants_, frame_current_,
++                               reinterpret_cast<const uint8_t*>(&system_constants_),
++                               uint32_t(sizeof(SpirvShaderTranslator::SystemConstants)));
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferSystem;
+     }
+@@ -7690,6 +7712,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+           mapping += sizeof(float) * 4;
+         }
+       }
++      constants_uploaded = true;
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferFloatVertex;
+     }
+@@ -7719,12 +7742,22 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+           mapping += sizeof(float) * 4;
+         }
+       }
++      constants_uploaded = true;
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferFloatPixel;
+     }
+     // Bool and loop constants.
+     if (!(current_constant_buffers_up_to_date_ &
+-          (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferBoolLoop))) {
++          (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferBoolLoop)) &&
++        cached_fixed_constants(uploaded_bool_loop_constants_,
++                               reinterpret_cast<const uint8_t*>(
++                                   &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]),
++                               uint32_t(sizeof(uint32_t) * (8 + 32)))) {
++      current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                              << SpirvShaderTranslator::kConstantBufferBoolLoop;
++    } else if (!(current_constant_buffers_up_to_date_ &
++                 (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferBoolLoop))) {
++      constants_uploaded = true;
+       VkDescriptorBufferInfo& buffer_info =
+           current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferBoolLoop];
+       constexpr size_t kBoolLoopConstantsSize = sizeof(uint32_t) * (8 + 32);
+@@ -7736,12 +7769,25 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+       }
+       buffer_info.range = VkDeviceSize(kBoolLoopConstantsSize);
+       std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], kBoolLoopConstantsSize);
++      remember_fixed_constants(uploaded_bool_loop_constants_, frame_current_,
++                               reinterpret_cast<const uint8_t*>(
++                                   &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031]),
++                               uint32_t(kBoolLoopConstantsSize));
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferBoolLoop;
+     }
+     // Fetch constants.
+     if (!(current_constant_buffers_up_to_date_ &
+-          (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFetch))) {
++          (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFetch)) &&
++        cached_fixed_constants(uploaded_fetch_constants_,
++                               reinterpret_cast<const uint8_t*>(
++                                   &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]),
++                               uint32_t(sizeof(uint32_t) * 6 * 32))) {
++      current_constant_buffers_up_to_date_ |= UINT32_C(1)
++                                              << SpirvShaderTranslator::kConstantBufferFetch;
++    } else if (!(current_constant_buffers_up_to_date_ &
++                 (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFetch))) {
++      constants_uploaded = true;
+       VkDescriptorBufferInfo& buffer_info =
+           current_constant_buffer_infos_[SpirvShaderTranslator::kConstantBufferFetch];
+       constexpr size_t kFetchConstantsSize = sizeof(uint32_t) * 6 * 32;
+@@ -7753,9 +7799,17 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+       }
+       buffer_info.range = VkDeviceSize(kFetchConstantsSize);
+       std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], kFetchConstantsSize);
++      remember_fixed_constants(uploaded_fetch_constants_, frame_current_,
++                               reinterpret_cast<const uint8_t*>(
++                                   &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0]),
++                               uint32_t(kFetchConstantsSize));
+       current_constant_buffers_up_to_date_ |= UINT32_C(1)
+                                               << SpirvShaderTranslator::kConstantBufferFetch;
+     }
++    if (constants_uploaded) {
++      current_graphics_descriptor_set_values_up_to_date_ &=
++          ~(UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants);
++    }
+   }
+ 
+   // Textures and samplers.
+diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+index 3eeacff..8c772a8 100644
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -886,6 +886,16 @@ class VulkanCommandProcessor : public CommandProcessor {
+   // Whether up-to-date data has been written to constant (uniform) buffers, and
+   // the buffer infos in current_constant_buffer_infos_ point to them.
+   uint32_t current_constant_buffers_up_to_date_;
++  // Fixed-size constant bytes last uploaded per stage (SDK 0117): identical rewrites within a frame
++  // keep the buffer info already bound instead of requesting, copying and rewriting the descriptor set.
++  struct FixedConstantCache {
++    uint64_t frame = UINT64_MAX;
++    uint32_t size = 0;
++    uint8_t bytes[768];
++  };
++  FixedConstantCache uploaded_system_constants_;
++  FixedConstantCache uploaded_bool_loop_constants_;
++  FixedConstantCache uploaded_fetch_constants_;
+   VkDescriptorSet current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetCount];
+   // Whether descriptor sets in current_graphics_descriptor_sets_ point to
+   // up-to-date data.

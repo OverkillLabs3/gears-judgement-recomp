@@ -39,6 +39,11 @@
 REXCVAR_DEFINE_BOOL(gowj_low_end_tweaks, true, "gfx",
                     "Low level only: switch off the game's lights, shadows, decals and post effects "
                     "(applied to a cached copy of the game's own config; Medium and High never use it)");
+REXCVAR_DEFINE_STRING(gowj_renderer, "auto", "gfx",
+                      "How the console's video memory is modelled: auto (in the pixel shader on NVIDIA, the "
+                      "runtime's choice elsewhere), native (experimental and the fastest: render targets are "
+                      "ordinary textures and are not copied through the console's 10 MB). Restart needed.");
+
 REXCVAR_DEFINE_STRING(gowj_quality, "auto", "gfx",
                       "Graphics quality tier: auto (probe the GPU, step down if 60 fps is not "
                       "held), low (handheld / integrated), medium, high.");
@@ -380,16 +385,18 @@ QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::pa
   q.tex_soft_mb = std::min(t.tex_soft, q.tex_hard_mb / 2);
   const int cores_q = int(q.cores / 4);
   q.pso_threads = tier == 0 ? std::clamp(cores_q, 1, 2) : std::clamp(cores_q, 2, 3);
-  q.rov = nvidia && p.rov;
+  // The native renderer only exists in the patched plugin (gpu\\patches); the stock one ignores its settings.
+  q.native = !config_path.empty() && Lower(ConfigValue(config_path, "gowj_renderer")) == "native";
+  q.rov = nvidia && p.rov && !q.native;
   q.reason = why;
   g_plan = q;
   q.summary = fmt::format(
       "QUALITY gpu='{}' vendor={:04X} vram={}MB budget={}MB uma={} rov={} cores={} monitor_h={} "
       "-> tier={} ({}) scale={} smaa={} aniso={} msaa2x={} tex={}/{}/{}MB pso_threads={} rov_path={} "
-      "upscaler={} mode={} guest_render={}x{} [{}: {}]",
+      "native={} upscaler={} mode={} guest_render={}x{} [{}: {}]",
       q.gpu_name, q.vendor, q.vram_mb, q.budget_mb, q.uma, q.rov_supported, q.cores,
       monitor_height, q.tier, q.tier_name, q.scale, q.smaa, q.aniso, q.msaa2x, q.tex_soft_mb,
-      q.tex_hard_mb, q.tex_rt_mb, q.pso_threads, q.rov, q.upscaler, q.upscale_mode, q.render_w,
+      q.tex_hard_mb, q.tex_rt_mb, q.pso_threads, q.rov, q.native, q.upscaler, q.upscale_mode, q.render_w,
       q.render_h, q.source, q.reason);
   return q;
 }

@@ -31,6 +31,7 @@ struct CoalescedOptions {
   bool skip_logos = false;  // drop the startup logo movie
   bool mouse_qol = true;    // no pitch auto-centre, no engine mouse smoothing, no on-screen debug messages
   bool pc_graphics = false;  // Medium and High: trilinear texture mips and a larger streaming pool
+  bool high_detail = false;  // sharper lightmaps, shadows and speculars than the console had memory for
   bool pc_bindings = true;
   std::vector<BindingChoice> bindings;  // from gowj.toml bind_* keys (defaults when absent)
   // Key = a name in [ControllerFont] of GearGameUI.int ("Controller_A"), value = the label shown.

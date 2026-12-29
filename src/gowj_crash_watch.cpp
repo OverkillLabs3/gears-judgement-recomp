@@ -67,6 +67,8 @@ uintptr_t g_image_end = 0;
 // terminated by { 0, nullptr } and sorted by GUEST address. Host addresses are
 // not sorted, so attributing a RIP means a linear scan - fine for a crash path,
 // and it is the only mapping available: the shipped exe carries no symbol table.
+constexpr uintptr_t kMaxFunctionBytes = 0x40000;
+
 struct GuestFrame {
   uint32_t guest = 0;
   uintptr_t host = 0;
@@ -84,7 +86,9 @@ bool FindGuest(uintptr_t addr, GuestFrame* out) {
       best.host = host;
     }
   }
-  if (!best.host) {
+  // The program's own code follows the recompiled code. An address there is not in "the last guest
+  // function plus five million bytes".
+  if (!best.host || addr - best.host > kMaxFunctionBytes) {
     return false;
   }
   *out = best;

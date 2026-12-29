@@ -30,6 +30,7 @@ struct QualityPlan {
   int tex_soft_mb = 1024, tex_hard_mb = 2048, tex_rt_mb = 128;
   int pso_threads = 2;
   bool rov = false;  // render_target_path_d3d12 = "rov" (else runtime auto)
+  bool native = false;  // gowj_renderer = "native": render targets stay ordinary textures, no EDRAM copies
   // What the probe saw.
   std::string gpu_name;
   uint32_t vendor = 0;

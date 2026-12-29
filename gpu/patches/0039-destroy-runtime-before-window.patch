@@ -1,0 +1,18 @@
+Destroy the runtime before the window. Its input drivers call RemoveInputListener on the window when they
+are destroyed, and the game crashed while closing because the window was already gone.
+
+diff --git a/src/ui/rex_app.cpp b/src/ui/rex_app.cpp
+index 9ff54e8..6bc0264 100644
+--- a/src/ui/rex_app.cpp
++++ b/src/ui/rex_app.cpp
+@@ -629,8 +629,9 @@ void ReXApp::OnDestroy() {
+     window_->RemoveInputListener(this);
+     window_->RemoveListener(this);
+   }
+-  window_.reset();
++  // The input drivers the runtime owns unregister from the window when they are destroyed.
+   runtime_.reset();
++  window_.reset();
+ }
+ 
+ void ReXApp::SetGuestFrameStats(ui::DebugOverlayDialog::FrameStatsProvider provider) {

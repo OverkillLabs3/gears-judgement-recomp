@@ -90,6 +90,25 @@ class GowjApp : public rex::ReXApp {
     return {};
   }
 
+  // The recompiled code matches one build of the game (retail disc, media ID 3528321A). With another
+  // default.xex, such as one with a title update applied, the first thread starts at an address that
+  // does not exist here and the program used to close without a word.
+  static bool IsSupportedXex(const std::filesystem::path& xex) {
+    constexpr uint32_t kEntryPointKey = 0x00010100, kEntryPoint = 0x82DBD420;
+    std::ifstream in(xex, std::ios::binary);
+    std::vector<uint8_t> h(0x4000);
+    in.read(reinterpret_cast<char*>(h.data()), std::streamsize(h.size()));
+    h.resize(size_t(in.gcount()));
+    auto be = [&](size_t at) {
+      return at + 4 <= h.size() ? (uint32_t(h[at]) << 24 | uint32_t(h[at + 1]) << 16 | uint32_t(h[at + 2]) << 8 | h[at + 3]) : 0u;
+    };
+    if (be(0) != 0x58455832) return false;  // "XEX2"
+    const uint32_t count = be(0x14);
+    for (uint32_t i = 0; i < count && 0x18 + size_t(i) * 8 + 8 <= h.size(); ++i)
+      if (be(0x18 + size_t(i) * 8) == kEntryPointKey) return be(0x1C + size_t(i) * 8) == kEntryPoint;
+    return false;
+  }
+
   // Content search for a double-clicked exe. Walks the exe's own directory and
   // up to four ancestors (build dir -> out -> gowj -> project root), which
   // covers both a self-contained folder and this repository's layout without
@@ -485,6 +504,11 @@ class GowjApp : public rex::ReXApp {
     // ROV render-target path: measured only on NVIDIA (PIX: ~15x fewer pixel-shader
     // invocations, 52 -> 60 fps). Everywhere else the runtime's own auto path is kept.
     if (qp.rov) kQualityDefaults.push_back({"render_target_path_d3d12", "rov"});
+    if (qp.native) {
+      kQualityDefaults.push_back({"render_target_path_d3d12", "rtv"});
+      kQualityDefaults.push_back({"gpu_native_surfaces", "true"});
+      kQualityDefaults.push_back({"gpu_native_resolves", "true"});
+    }
     for (const auto& kv : kQualityDefaults) {
       bool ok = SetIfUnset(kv[0], kv[1]);
       fmt::format_to(std::back_inserter(applied), "{}={}({}) ", kv[0], kv[1], ok);
@@ -577,6 +601,17 @@ class GowjApp : public rex::ReXApp {
     // skipping VFS setup" and boots nothing. Resolve the disc folder here so
     // the exe finds its own content, and keep the flag as an override.
     paths.game_data_root = ResolveContentRoot(paths.game_data_root);
+    if (!IsSupportedXex(paths.game_data_root / "default.xex")) {
+      REXLOG_ERROR("gowj: {} is not the supported version of the game", (paths.game_data_root / "default.xex").string());
+      std::error_code ec;
+      std::filesystem::remove(AppHome() / "gowj_game_path.txt", ec);
+      MessageBoxW(nullptr,
+                  L"This default.xex is a different version of Gears of War: Judgment.\n\n"
+                  L"The program needs the original retail disc version (title ID 4D530A26, media ID 3528321A) "
+                  L"without a title update applied to it. Start the program again to choose another folder.",
+                  L"Gears of War: Judgment", MB_OK | MB_ICONWARNING);
+      ExitProcess(1);
+    }
     paths.update_data_root = paths.game_data_root / "$SystemUpdate";
     // Saves live next to the exe, so a copied-out folder keeps its checkpoints
     // and the install stays portable. Deliberately not paths.user_data_root:

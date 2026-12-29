@@ -1,0 +1,34 @@
+From https://github.com/Flippage/gears-of-war-3-recomp (sdk/patches/0054-vertex-buffer-request-each-frame.patch), adapted to this patch series.
+
+diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
+index 4860fcc2..7b8da132 100644
+--- a/src/graphics/d3d12/command_processor.cpp
++++ b/src/graphics/d3d12/command_processor.cpp
+@@ -38,6 +38,10 @@
+ REXCVAR_DEFINE_BOOL(d3d12_bindless, true, "GPU/D3D12", "Use bindless resources where available")
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+ 
++REXCVAR_DEFINE_BOOL(gpu_vertex_buffer_state_skip, false, "GPU",
++                    "Old behaviour: skip requesting a vertex buffer whose address and size match the last "
++                    "draw on that slot, even in a new frame (stale CPU-written data)");
++
+ REXCVAR_DEFINE_BOOL(d3d12_readback_memexport, false, "GPU/D3D12",
+                     "Read data written by memory export in shaders on the CPU")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+@@ -2642,7 +2646,15 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+           return false;
+       }
+       VertexBufferState& state = vertex_buffer_states_[vfetch_index];
+-      if (state.address == vfetch_constant.address && state.size == vfetch_constant.size) {
++      // The in-sync bit is cleared at every swap so each buffer is requested again in a new frame
++      // (the CPU may have rewritten it in place, like Gears of War 3's facial morph buffer). Skipping
++      // the request because the address and size are unchanged defeated that: the first draw of a
++      // frame then used the previous frame's data from shared memory, and later draws (after another
++      // buffer had been bound to the slot) the current frame's - the face depth pre-pass and colour
++      // passes disagreed and the colour passes failed their depth test (black blotches). Xenia
++      // requests every vertex buffer of every draw.
++      if (REXCVAR_GET(gpu_vertex_buffer_state_skip) && state.address == vfetch_constant.address &&
++          state.size == vfetch_constant.size) {
+         vertex_buffers_in_sync_[vfetch_index >> 6] |= vfetch_bit;
+         continue;
+       }

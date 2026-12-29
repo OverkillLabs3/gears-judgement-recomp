@@ -1,0 +1,16 @@
+From https://github.com/Flippage/gears-of-war-3-recomp (sdk/patches/0091-native-resolve-barrier-submit.patch), adapted to this patch series.
+
+diff --git a/src/graphics/d3d12/render_target_cache.cpp b/src/graphics/d3d12/render_target_cache.cpp
+index f4d9428e..09a51d65 100644
+--- a/src/graphics/d3d12/render_target_cache.cpp
++++ b/src/graphics/d3d12/render_target_cache.cpp
+@@ -6141,6 +6141,9 @@ void D3D12RenderTargetCache::WriteResolveToTextures(const draw_util::ResolveInfo
+   D3D12TextureCache::NativeResolveWriteCounts counts;
+   texture_cache.WriteNativeResolveToTextures(write, rt_state, counts);
+   command_processor_.PushTransitionBarrier(render_target.resource(), rt_state, rt_state_before);
++  // On its own: otherwise the next draw's barrier for this render target joins the same batch, two
++  // transitions of one subresource in one ResourceBarrier call (D3D12 debug layer warning 1008).
++  command_processor_.SubmitBarriers();
+   render_target.SetResourceState(rt_state_before);
+ 
+   native_resolve_written_ += counts.written;

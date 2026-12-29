@@ -171,7 +171,7 @@ std::string Num(double v, int decimals) {
 // the settings
 // ------------------------------------------------------------------------------------------
 enum Id {
-  kQuality, kResolution, kFiltering, kFullscreen, kLowEnd,
+  kQuality, kResolution, kFiltering, kFullscreen, kLowEnd, kRenderer,
   kUpscaler, kUpscaleMode,
   kSmaa, kFsr, kSharpness, kGrain, kBlur,
   kLimit, kVrr,
@@ -367,6 +367,9 @@ void InitControls() {
   g_c[kFiltering] = {kFiltering, Kind::Segmented, L"Texture filtering",
                      L"Keeps ground and walls sharp at a slant. Auto follows the quality level."};
   g_c[kFiltering].items = {L"Auto", L"4x", L"8x", L"16x"};
+  g_c[kRenderer] = {kRenderer, Kind::Segmented, L"Renderer",
+                    L"Fast skips copying the picture through a model of the console's video memory, which takes about half of the graphics card's time. It is new and experimental: if you see wrong lighting, black areas or missing effects, go back to Standard."};
+  g_c[kRenderer].items = {L"Standard", L"Fast (experimental)"};
   g_c[kUpscaler] = {kUpscaler, Kind::Segmented, L"Upscaler",
                     L"Renders the scene below your screen's resolution and reconstructs a sharp picture from several frames. DLSS needs an NVIDIA RTX card. FSR 3.1 works on any graphics card. FSR 4 is for Radeon RX 9000 cards; other cards use FSR 3.1. The frame size, anti-aliasing and scaling are then done by the upscaler, so those options disappear."};
   g_c[kUpscaler].items = {L"Off", L"DLSS", L"FSR 3.1", L"FSR 4"};
@@ -416,7 +419,7 @@ void InitControls() {
     // Two columns of about the same height, so no card has to stretch: picture settings on the left,
     // frame rate, input and comfort on the right.
     g_cards = {
-        {L"QUALITY", {kQuality, kResolution, kFiltering, kDrawDist, kLowEnd, kFullscreen, kSkipLogos}, 0},
+        {L"QUALITY", {kQuality, kRenderer, kResolution, kFiltering, kDrawDist, kLowEnd, kFullscreen, kSkipLogos}, 0},
         {L"IMAGE", {kSmaa, kFsr, kSharpness, kGrain, kBlur}, 0},
         {L"FRAME RATE", {kLimit, kVrr}, 1, L"In the game, F8 lifts and restores this limit, and F9 shows an FPS counter. Choose Unlocked here to also turn vsync off."},
         {L"MOUSE", {kSens, kInvert}, 1},
@@ -432,6 +435,8 @@ void LoadControls() {
   auto& q = g_c[kQuality];
   q.sel = 0;
   if (GetValue("gowj_quality", &v)) q.sel = v == "low" ? 1 : v == "medium" ? 2 : v == "high" ? 3 : 0;
+
+  g_c[kRenderer].sel = GetValue("gowj_renderer", &v) && v == "native" ? 1 : 0;
 
   auto& r = g_c[kResolution];
   r.sel = 0;
@@ -511,6 +516,7 @@ void ApplyControls() {
         static const char* n[] = {"auto", "low", "medium", "high"};
         if (c.sel >= 0) SetValue("gowj_quality", std::string("\"") + n[c.sel] + "\"");
       } break;
+      case kRenderer: SetValue("gowj_renderer", c.sel == 1 ? "\"native\"" : "\"auto\""); break;
       case kResolution:
         if (c.sel == 0) { RemoveKey("draw_resolution_scale_x"); RemoveKey("draw_resolution_scale_y"); }
         else if (c.sel > 0) {
@@ -1020,16 +1026,45 @@ void DoReset() {
   SetStatus(L"Defaults restored.", kOk);
 }
 
+RECT WorkArea() {
+  MONITORINFO mi{sizeof(mi)};
+  GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+  return mi.rcWork;
+}
+
+// The DPI scale, reduced when the whole window would not fit on the monitor (300% on a TV, small handhelds):
+// the buttons are at the bottom, so they must never be off screen.
+float FitScale(int frame_w, int frame_h) {
+  const UINT dpi = GetDpiForWindow(g_hwnd);
+  const RECT wa = WorkArea();
+  float s = dpi ? float(dpi) / 96.f : 1.f;
+  s = (std::min)(s, float(wa.bottom - wa.top - frame_h) / g_min_h);
+  s = (std::min)(s, float(wa.right - wa.left - frame_w) / kMinW);
+  return (std::max)(s, 0.5f);
+}
+
 void Redraw() {
   if (!g_hwnd) return;
   Layout();  // controls may have appeared or disappeared; the window height follows the content
   RECT wr, cr;
   GetWindowRect(g_hwnd, &wr);
   GetClientRect(g_hwnd, &cr);
+  const LONG frame_w = (wr.right - wr.left) - cr.right, frame_h = (wr.bottom - wr.top) - cr.bottom;
+  const float scale = FitScale(frame_w, frame_h);
+  LONG width = cr.right;
+  if (scale != g_scale) {
+    const RECT wa = WorkArea();
+    width = (std::min)(LONG(g_win_w * scale), wa.right - wa.left - frame_w);
+    g_scale = scale;
+    g_user_h = 0;  // a height chosen at the old scale could be too tall now
+    Layout();
+  }
   const LONG want = LONG(TotalHeight() * g_scale);
-  if (cr.bottom != want) {
-    SetWindowPos(g_hwnd, nullptr, 0, 0, wr.right - wr.left, (wr.bottom - wr.top) - cr.bottom + want,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  if (cr.bottom != want || cr.right != width) {
+    const RECT wa = WorkArea();
+    const LONG h = want + frame_h;
+    const LONG y = (std::max)(wa.top, (std::min)(wr.top, wa.bottom - h));
+    SetWindowPos(g_hwnd, nullptr, wr.left, y, width + frame_w, h, SWP_NOZORDER | SWP_NOACTIVATE);
   }
   InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -1207,9 +1242,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       }
       return 0;
     case WM_DPICHANGED: {
-      g_scale = float(HIWORD(w)) / 96.f;
       const RECT* r = reinterpret_cast<RECT*>(l);
-      SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+      // Only move here: Redraw sizes the window for the new scale.
+      SetWindowPos(h, nullptr, r->left, r->top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
       Redraw();
       return 0;
     }
@@ -1318,10 +1353,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   const UINT dpi = GetDpiForWindow(g_hwnd);
   if (dpi) {
     // Always size from the real frame metrics at this DPI (the resize frame is thicker than the plain one).
-    g_scale = float(dpi) / 96.f;
-    RECT r2{0, 0, LONG(g_win_w * g_scale), LONG(TotalHeight() * g_scale)};
-    AdjustWindowRectExForDpi(&r2, style, FALSE, 0, dpi);
-    SetWindowPos(g_hwnd, nullptr, 0, 0, r2.right - r2.left, r2.bottom - r2.top, SWP_NOMOVE | SWP_NOZORDER);
+    RECT frame{0, 0, 0, 0};
+    AdjustWindowRectExForDpi(&frame, style, FALSE, 0, dpi);
+    const int fw = frame.right - frame.left, fh = frame.bottom - frame.top;
+    g_user_h = 0;  // creating the window above counted as the player resizing it
+    Layout();
+    g_scale = FitScale(fw, fh);
+    const RECT wa = WorkArea();
+    const int w2 = (std::min)(int(g_win_w * g_scale) + fw, int(wa.right - wa.left));
+    const int h2 = int(TotalHeight() * g_scale) + fh;
+    SetWindowPos(g_hwnd, nullptr, (std::max)(int(wa.left), int(wa.left + wa.right - w2) / 2),
+                 (std::max)(int(wa.top), int(wa.top + wa.bottom - h2) / 2), w2, h2, SWP_NOZORDER);
   }
   BOOL dark = TRUE;
   DwmSetWindowAttribute(g_hwnd, 20, &dark, sizeof(dark));  // dark title bar

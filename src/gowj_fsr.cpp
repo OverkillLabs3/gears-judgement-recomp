@@ -34,8 +34,12 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -518,6 +522,84 @@ void Apply(IDXGISwapChain* sc) {
   }
 }
 
+#ifdef GOWJ_DEV_TOOLS
+// Test rigs run the game on a hidden desktop, where no screen capture reaches. While gowj_shot.txt in
+// GOWJ_HOME holds a number, that many consecutive presented frames are written to GOWJ_HOME\\shots.
+void DumpShot(IDXGISwapChain* sc) {
+  static const std::string home = [] { const char* e = std::getenv("GOWJ_HOME"); return std::string(e ? e : ""); }();
+  static int left = 0, index = 0;
+  static uint32_t tick = 0;
+  if (home.empty() || !g.queue) return;
+  if (left == 0) {
+    if (++tick % 20) return;
+    const std::string trigger = home + "\\gowj_shot.txt";
+    if (std::FILE* f = std::fopen(trigger.c_str(), "r")) {
+      if (std::fscanf(f, "%d", &left) != 1) left = 0;
+      std::fclose(f);
+      DeleteFileA(trigger.c_str());
+      CreateDirectoryA((home + "\\shots").c_str(), nullptr);
+    }
+    if (left <= 0) { left = 0; return; }
+  }
+  --left;
+  ComPtr<IDXGISwapChain3> sc3;
+  ComPtr<ID3D12Resource> back;
+  if (FAILED(sc->QueryInterface(IID_PPV_ARGS(&sc3))) ||
+      FAILED(sc3->GetBuffer(sc3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)))) return;
+  ComPtr<ID3D12Device> dev;
+  back->GetDevice(IID_PPV_ARGS(&dev));
+  const D3D12_RESOURCE_DESC d = back->GetDesc();
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+  UINT64 total = 0;
+  dev->GetCopyableFootprints(&d, 0, 1, 0, &fp, nullptr, nullptr, &total);
+  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
+  D3D12_RESOURCE_DESC bd{};
+  bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+  bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  ComPtr<ID3D12Resource> rb; ComPtr<ID3D12CommandAllocator> al; ComPtr<ID3D12GraphicsCommandList> cl; ComPtr<ID3D12Fence> fence;
+  if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb))) ||
+      FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al))) ||
+      FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al.Get(), nullptr, IID_PPV_ARGS(&cl))) ||
+      FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return;
+  auto b = Transition(back.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  cl->ResourceBarrier(1, &b);
+  D3D12_TEXTURE_COPY_LOCATION to{rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, from{back.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+  to.PlacedFootprint = fp;
+  cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+  b = Transition(back.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+  cl->ResourceBarrier(1, &b);
+  cl->Close();
+  ID3D12CommandList* lists[] = {cl.Get()};
+  g.queue->ExecuteCommandLists(1, lists);
+  g.queue->Signal(fence.Get(), 1);
+  fence->SetEventOnCompletion(1, nullptr);
+  const uint8_t* px = nullptr;
+  if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&px))))) return;
+  const uint32_t w = uint32_t(d.Width), h = d.Height;
+  std::vector<uint8_t> row(size_t(w) * 4);
+  char name[32];
+  std::snprintf(name, sizeof(name), "\\shots\\s%04d.bmp", index++);
+  if (std::FILE* f = std::fopen((home + name).c_str(), "wb")) {
+    BITMAPFILEHEADER fh{0x4D42, 54 + w * h * 4, 0, 0, 54};
+    BITMAPINFOHEADER ih{40, LONG(w), -LONG(h), 1, 32, BI_RGB};
+    std::fwrite(&fh, 14, 1, f);
+    std::fwrite(&ih, 40, 1, f);
+    for (uint32_t y = 0; y < h; ++y) {
+      std::memcpy(row.data(), px + fp.Offset + size_t(y) * fp.Footprint.RowPitch, row.size());
+      auto* v = reinterpret_cast<uint32_t*>(row.data());
+      for (uint32_t x = 0; x < w; ++x) {
+        const uint32_t p = v[x];
+        if (d.Format == DXGI_FORMAT_R10G10B10A2_UNORM) v[x] = ((p >> 2) & 0xFF) << 16 | ((p >> 12) & 0xFF) << 8 | ((p >> 22) & 0xFF);
+        else if (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) v[x] = (p & 0xFF00FF00) | (p & 0xFF) << 16 | (p >> 16 & 0xFF);
+      }
+      std::fwrite(row.data(), row.size(), 1, f);
+    }
+    std::fclose(f);
+  }
+  rb->Unmap(0, nullptr);
+}
+#endif
+
 void NoteHookEntered(const char* which) {
   static std::atomic<int> once{1};
   if (once.fetch_sub(1) > 0) {
@@ -528,6 +610,9 @@ void NoteHookEntered(const char* which) {
 HRESULT STDMETHODCALLTYPE HookPresentChain(IDXGISwapChain* sc, UINT sync, UINT flags) {
   NoteHookEntered("Present");
   if (!(flags & DXGI_PRESENT_TEST)) Apply(sc);
+#ifdef GOWJ_DEV_TOOLS
+  if (!(flags & DXGI_PRESENT_TEST)) DumpShot(sc);
+#endif
   return g_present(sc, sync, flags);
 }
 
@@ -535,6 +620,9 @@ HRESULT STDMETHODCALLTYPE HookPresent1Chain(IDXGISwapChain1* sc, UINT sync, UINT
                                             const DXGI_PRESENT_PARAMETERS* params) {
   NoteHookEntered("Present1");
   if (!(flags & DXGI_PRESENT_TEST)) Apply(sc);
+#ifdef GOWJ_DEV_TOOLS
+  if (!(flags & DXGI_PRESENT_TEST)) DumpShot(sc);
+#endif
   return g_present1(sc, sync, flags, params);
 }
 

@@ -96,3 +96,37 @@ Low-end engine settings:
 The list of renderer switches turned off on the Low quality level follows the community "Coalesced_INT"
 low-end mod for Xenia, published on ModDB. No file of that mod and no game file is included; the values
 are changed in the user's own game files at run time and saved to a cache folder.
+
+
+Patches from the Gears of War 2 and Gears of War 3 recompilations (gpu/patches/0003 to 0009 and 0011 to 0037):
+0003 to 0006, 0011 to 0024 and 0029 to 0037 from https://github.com/Flippage/gears-of-war-3-recomp
+(0011 to 0024 were first written for the Gears of War 2 port below)
+Copyright (c) 2026, Flippage and the gow3-recomp contributors. All rights reserved.
+0007 to 0009 and 0025 to 0028 from https://github.com/santiquiroz/gears-of-war-2-pc-port
+Copyright (c) 2026, Santiago Quiroz Upegui and the gow2-recomp contributors. All rights reserved.
+Both are under the BSD 3-Clause License:
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
