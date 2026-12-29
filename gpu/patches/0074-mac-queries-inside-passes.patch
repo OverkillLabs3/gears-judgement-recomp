@@ -1,0 +1,268 @@
+Mac: occlusion queries stay inside the render pass. 0062 ended the pass before and after every query, and a tile-based card
+loads and stores all render targets each time: 24 instead of 39 frames per second in the first tunnel on an M1. Queries are
+reset in blocks of 256 now and start with the next draw. Linux and Windows are as before.
+
+diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+index 3989692..bdb8009 100644
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -444,6 +444,10 @@ class VulkanCommandProcessor : public CommandProcessor {
+   bool AcquireOcclusionQueryIndex(uint32_t& host_index_out);
+   void DisableHostOcclusionQueries();
+   void CancelActiveOcclusionQuery();
++  // For queries inside render passes: see kOcclusionQueriesInsidePasses.
++  bool ReserveOcclusionQueries();
++  void ResumeOcclusionQuery();
++  void PauseOcclusionQuery();
+   // Hands the results of finished submissions to the game.
+   void DrainCompletedOcclusionQueries();
+   uint64_t NormalizeOcclusionSamples(uint64_t samples) const;
+@@ -754,13 +758,19 @@ class VulkanCommandProcessor : public CommandProcessor {
+     uint32_t sample_count_address = 0;
+     uint32_t host_index = UINT32_MAX;
+     bool valid = false;
++    bool recording = false;  // begun in the open render pass
+   } active_occlusion_query_;
++  // The finished parts of the active query, and the queries from the cursor to this one are reset.
++  std::vector<uint32_t> occlusion_query_parts_;
++  uint32_t occlusion_query_reset_end_ = 0;
+   struct PendingOcclusionQuery {
+     uint64_t submission = 0;
+     uint32_t sample_count_address = 0;
+     uint32_t host_index = UINT32_MAX;
+     bool superseded = false;
++    bool continued = false;  // the next one belongs to the same query of the game
+   };
++  uint64_t occlusion_query_samples_ = 0;
+   std::deque<PendingOcclusionQuery> pending_occlusion_queries_;
+   // Ended in the open submission, copied to the readback buffer together when it closes.
+   std::vector<uint32_t> occlusion_queries_to_resolve_;
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index a152a40..e69dcdd 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -3098,6 +3098,23 @@ bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
+   return true;
+ }
+ 
++namespace {
++// A tile-based card loads and stores every render target whenever a render pass is cut, and there are more than a hundred
++// queries in a frame. There a query starts with the next draw, inside the pass. If the pass ends before the query does, the
++// query goes on as another part in the next one, and the parts are added up.
++#if REX_PLATFORM_MAC
++constexpr bool kOcclusionQueriesInsidePasses = true;
++#else
++constexpr bool kOcclusionQueriesInsidePasses = false;
++#endif
++// Queries can only be reset outside of a pass, so that is done for a block of them.
++constexpr uint32_t kOcclusionQueryBlock = 256;
++// So many parts of a query are sure to find a query that has been reset.
++constexpr uint32_t kOcclusionQueryParts = 8;
++// So many finished queries send the submission off.
++constexpr size_t kOcclusionQueriesPerSubmission = kOcclusionQueriesInsidePasses ? 256 : 32;
++}  // namespace
++
+ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer) {
+   SubmitBarriers(false);
+@@ -3117,6 +3134,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+   }
+ 
+   if (in_render_pass_) {
++    PauseOcclusionQuery();
+     if (use_dynamic_rendering) {
+       deferred_command_buffer_.CmdVkEndRendering();
+     } else {
+@@ -3191,6 +3209,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+   }
+ 
+   if (in_render_pass_) {
++    PauseOcclusionQuery();
+     if (use_dynamic_rendering) {
+       deferred_command_buffer_.CmdVkEndRendering();
+     } else {
+@@ -3268,6 +3287,7 @@ void VulkanCommandProcessor::EndRenderPass() {
+   if (!in_render_pass_) {
+     return;
+   }
++  PauseOcclusionQuery();
+   if (current_render_pass_ == VK_NULL_HANDLE) {
+     deferred_command_buffer_.CmdVkEndRendering();
+   } else {
+@@ -3710,7 +3730,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+   // The game asks for the query results early in its next frame, and they arrive with the submission: send them off
+   // once a batch of them is over. Results that have arrived meanwhile are handed over between the draws.
+   if (!pending_occlusion_queries_.empty() && !active_occlusion_query_.valid) {
+-    if (occlusion_queries_to_resolve_.size() >= 32 && CanEndSubmissionImmediately()) {
++    if (occlusion_queries_to_resolve_.size() >= kOcclusionQueriesPerSubmission && CanEndSubmissionImmediately()) {
+       EndSubmission(false);
+     }
+     if (++draws_since_query_poll_ >= 16) {
+@@ -4136,6 +4156,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+   SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+       render_target_cache_->last_update_render_pass(),
+       render_target_cache_->last_update_framebuffer());
++  ResumeOcclusionQuery();
+ 
+   // Draw.
+   if (primitive_processing_result.index_buffer_type ==
+@@ -4868,6 +4889,7 @@ void VulkanCommandProcessor::EvictOldReadbackBuffers(
+ bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
+   active_occlusion_query_ = {};
+   occlusion_query_cursor_ = 0;
++  occlusion_query_reset_end_ = 0;
+   occlusion_query_resources_available_ = false;
+   occlusion_query_pool_ = VK_NULL_HANDLE;
+   occlusion_query_readback_buffer_ = VK_NULL_HANDLE;
+@@ -4957,10 +4979,64 @@ bool VulkanCommandProcessor::AcquireOcclusionQueryIndex(uint32_t& host_index_out
+   return !device_lost_;
+ }
+ 
++bool VulkanCommandProcessor::ReserveOcclusionQueries() {
++  if (occlusion_query_cursor_ + kOcclusionQueryParts <= occlusion_query_reset_end_) {
++    return true;
++  }
++  static_assert(kMaxOcclusionQueries % kOcclusionQueryBlock == 0);
++  const uint32_t first = occlusion_query_reset_end_ % kMaxOcclusionQueries;
++  // The results of the last round have to arrive before the block is used again.
++  while (!pending_occlusion_queries_.empty() && pending_occlusion_queries_.front().host_index >= first &&
++         pending_occlusion_queries_.front().host_index < first + kOcclusionQueryBlock) {
++    const uint64_t submission = pending_occlusion_queries_.front().submission;
++    if (submission >= GetCurrentSubmission()) {
++      return false;
++    }
++    CheckSubmissionFenceAndDeviceLoss(submission);
++    if (device_lost_) {
++      return false;
++    }
++    DrainCompletedOcclusionQueries();
++  }
++  EndRenderPass();
++  deferred_command_buffer_.CmdVkResetQueryPool(occlusion_query_pool_, first, kOcclusionQueryBlock);
++  occlusion_query_cursor_ = first;
++  occlusion_query_reset_end_ = first + kOcclusionQueryBlock;
++  return true;
++}
++
++void VulkanCommandProcessor::ResumeOcclusionQuery() {
++  if (!kOcclusionQueriesInsidePasses || !active_occlusion_query_.valid || active_occlusion_query_.recording ||
++      !in_render_pass_ || occlusion_query_cursor_ >= occlusion_query_reset_end_) {
++    return;
++  }
++  active_occlusion_query_.host_index = occlusion_query_cursor_++;
++  active_occlusion_query_.recording = true;
++  deferred_command_buffer_.CmdVkBeginQuery(
++      occlusion_query_pool_, active_occlusion_query_.host_index,
++      GetVulkanDevice()->properties().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
++}
++
++void VulkanCommandProcessor::PauseOcclusionQuery() {
++  if (!active_occlusion_query_.recording) {
++    return;
++  }
++  active_occlusion_query_.recording = false;
++  deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, active_occlusion_query_.host_index);
++  occlusion_query_parts_.push_back(active_occlusion_query_.host_index);
++  occlusion_queries_to_resolve_.push_back(active_occlusion_query_.host_index);
++}
++
+ void VulkanCommandProcessor::CancelActiveOcclusionQuery() {
+   if (!active_occlusion_query_.valid) {
+     return;
+   }
++  if (kOcclusionQueriesInsidePasses) {
++    PauseOcclusionQuery();
++    occlusion_query_parts_.clear();
++    active_occlusion_query_ = {};
++    return;
++  }
+   const uint32_t host_index = active_occlusion_query_.host_index;
+   active_occlusion_query_ = {};
+   if (submission_open_) {
+@@ -5002,10 +5078,16 @@ void VulkanCommandProcessor::DrainCompletedOcclusionQueries() {
+          pending_occlusion_queries_.front().submission <= submission_completed_) {
+     const PendingOcclusionQuery query = pending_occlusion_queries_.front();
+     pending_occlusion_queries_.pop_front();
++    if (results) {
++      occlusion_query_samples_ += results[query.host_index];
++    }
++    if (query.continued) {
++      continue;
++    }
+     if (!query.superseded && results) {
+-      WriteGuestOcclusionResult(query.sample_count_address,
+-                                NormalizeOcclusionSamples(results[query.host_index]));
++      WriteGuestOcclusionResult(query.sample_count_address, NormalizeOcclusionSamples(occlusion_query_samples_));
+     }
++    occlusion_query_samples_ = 0;
+   }
+ }
+ 
+@@ -5013,11 +5095,12 @@ void VulkanCommandProcessor::DisableHostOcclusionQueries() {
+   CancelActiveOcclusionQuery();
+   const int32_t fake_sample_count = REXCVAR_GET(query_occlusion_fake_sample_count);
+   for (const PendingOcclusionQuery& query : pending_occlusion_queries_) {
+-    if (!query.superseded) {
++    if (!query.superseded && !query.continued) {
+       WriteGuestOcclusionResult(query.sample_count_address, uint64_t(std::max(fake_sample_count, 0)));
+     }
+   }
+   pending_occlusion_queries_.clear();
++  occlusion_query_samples_ = 0;
+   occlusion_queries_to_resolve_.clear();
+   occlusion_query_resources_available_ = false;
+ }
+@@ -5031,6 +5114,16 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(uint32_t sample_count_addr
+     query.superseded |= query.sample_count_address == sample_count_address;
+   }
+ 
++  if (kOcclusionQueriesInsidePasses) {
++    if (!BeginSubmission(true) || !ReserveOcclusionQueries()) {
++      return false;
++    }
++    occlusion_query_parts_.clear();
++    active_occlusion_query_.sample_count_address = sample_count_address;
++    active_occlusion_query_.valid = true;
++    return true;
++  }
++
+   uint32_t host_index = 0;
+   if (!AcquireOcclusionQueryIndex(host_index) || !BeginSubmission(true)) {
+     return false;
+@@ -5049,6 +5142,7 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(uint32_t sample_count_addr
+ }
+ 
+ bool VulkanCommandProcessor::EndGuestOcclusionQuery(uint32_t sample_count_address) {
++  PauseOcclusionQuery();
+   const uint32_t host_index = active_occlusion_query_.host_index;
+   active_occlusion_query_ = {};
+   for (PendingOcclusionQuery& query : pending_occlusion_queries_) {
+@@ -5058,6 +5152,17 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(uint32_t sample_count_addres
+   if (!submission_open_) {
+     return false;
+   }
++  if (kOcclusionQueriesInsidePasses) {
++    if (occlusion_query_parts_.empty()) {
++      WriteGuestOcclusionResult(sample_count_address, 0);  // nothing was drawn
++    }
++    for (size_t i = 0; i < occlusion_query_parts_.size(); ++i) {
++      pending_occlusion_queries_.push_back({GetCurrentSubmission(), sample_count_address, occlusion_query_parts_[i],
++                                            false, i + 1 < occlusion_query_parts_.size()});
++    }
++    occlusion_query_parts_.clear();
++    return true;
++  }
+   EndRenderPass();
+   deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, host_index);
+   // The game finds its own "not finished" mark until the submission has completed, and carries on meanwhile. Waiting
+@@ -5484,7 +5589,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+   if (submission_open_) {
+     assert_false(scratch_buffer_used_);
+ 
+-    if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
++    if (kOcclusionQueriesInsidePasses) {
++      CancelActiveOcclusionQuery();
++    } else if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
+       deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
+                                              active_occlusion_query_.host_index);
+       active_occlusion_query_ = {};

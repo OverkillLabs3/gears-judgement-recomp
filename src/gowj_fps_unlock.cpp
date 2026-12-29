@@ -57,6 +57,12 @@ float ReadBEFloat(const uint8_t* p) {
   return f;
 }
 
+// The game can free the page of a hit at any time. Read without a guard, such a page stopped this thread for good outside
+// Windows: the fault came again and again, with the lock of the guest's memory held, and the game fell to a few frames.
+bool TryReadBEFloat(const uint8_t* p, float* out) {
+  return rex::glue::Guarded([&] { *out = ReadBEFloat(p); });
+}
+
 // Guarded: the game can free a page of the slice while it is being read.
 size_t FindInSlice(const uint8_t* membase, uint8_t* begin, uint8_t* end, uint8_t** out, size_t max) {
   size_t count = 0;
@@ -125,15 +131,15 @@ void Worker() {
 
     // 1) Keep every known copy patched; drop one whose 22.0 neighbour changed (it moved/freed).
     for (size_t i = 0; i < targets.size();) {
-      if (ReadBEFloat(targets[i].nb_addr) != targets[i].nb_value) {
+      float neighbour = 0.0f, before = 0.0f;
+      if (!TryReadBEFloat(targets[i].nb_addr, &neighbour) || neighbour != targets[i].nb_value ||
+          !TryReadBEFloat(targets[i].max_addr, &before)) {
         REXLOG_WARN("FPSUNLOCK copy at guest {:08x} moved, dropped",
                     static_cast<uint32_t>(targets[i].max_addr - membase));
         targets.erase(targets.begin() + i);
         continue;
       }
-      const float before = ReadBEFloat(targets[i].max_addr);
-      if (before != want) {
-        WriteBEFloat(targets[i].max_addr, want);
+      if (before != want && rex::glue::Guarded([&] { WriteBEFloat(targets[i].max_addr, want); })) {
         REXLOG_WARN("FPSUNLOCK engine MaxSmoothedFrameRate {} -> {} (guest {:08x})", before, want,
                     static_cast<uint32_t>(targets[i].max_addr - membase));
       }
@@ -167,8 +173,10 @@ void Worker() {
         // (Handled implicitly: known copies stay in `targets`; only NEW copies are 62.0.)
       }
       for (uint8_t* h : cand) {
-        const float fn = ReadBEFloat(h + 4);
-        const float fp = h - 4 >= membase ? ReadBEFloat(h - 4) : 0.f;
+        // A neighbour that cannot be read is none.
+        float fn = 0.0f, fp = 0.0f;
+        if (h + 8 <= membase + 0x100000000ULL) TryReadBEFloat(h + 4, &fn);
+        if (h - 4 >= membase) TryReadBEFloat(h - 4, &fp);
         Target t{};
         if (fn == 22.0f) t = {h, h + 4, fn};
         else if (fp == 22.0f) t = {h, h - 4, fp};

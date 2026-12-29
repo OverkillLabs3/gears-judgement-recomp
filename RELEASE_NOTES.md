@@ -62,7 +62,8 @@ Extract over your existing folder and delete `Graphics Settings.exe`. Your `conf
 - With path tracing the brightness of places and characters is close to the original, not the same.
 - **The Linux and macOS versions are experimental.** Each was tested on one computer only. Crashes, wrong graphics and low frame rates are possible, and other systems may not work at all.
 - Linux and macOS: upscalers other than the built-in one, frame generation, HDR and ray tracing are only in the Windows version.
+- macOS: the first start prepares the shaders in the background, for about 20 minutes on an M1. You can play meanwhile. A MacBook has no Insert key: the settings are in the launcher.
 - macOS: the app is not notarized: after the first blocked start, use **System Settings**, **Privacy & Security**, **Open Anyway**.
-- A few in-game hint icons still show controller buttons.
+- Some help texts still name controller buttons when you play with the keyboard. The hint to skip a film shows the Back button: on the keyboard it is **Tab**.
 
 Thanks to everyone who contributed, reported issues and tested.

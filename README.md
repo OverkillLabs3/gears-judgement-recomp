@@ -77,7 +77,9 @@ Applications folder, start it, choose your game folder and press **Play**.
 - The app is not signed with an Apple developer certificate, so macOS asks the first time: *System Settings > Privacy &
   Security > Open Anyway*.
 - It is a native ARM program with the Vulkan renderer on top of Metal (MoltenVK), and has the same picture options as on Linux.
-- It was played on a MacBook Air M1 only, at 720p with 40 to 70 frames per second. 1440p is for faster Macs.
+- It was played on a MacBook Air M1 only, at 720p with about 40 to 60 frames per second. 1440p is for faster Macs.
+- The first start prepares the shaders in the background, for about 20 minutes on an M1. A MacBook has no Insert key, so use the
+  launcher for the settings.
 
 ## What is in it
 
