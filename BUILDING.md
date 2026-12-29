@@ -77,9 +77,9 @@ correct colours at 1440p, and the fast renderer that **Renderer** in the setting
 reach the game when `build-gpu.ps1` is run **before** `build.ps1`, as described in the next section.
 Without it the game still builds and runs, with the stock libraries and without those fixes.
 
-## Optional: DLSS and FSR upscalers (GPU plugin, switched off in this release)
+## The GPU plugin: native renderer, upscalers, frame generation
 
-The upscalers are switched off in the game (`kTemporalUpscalers` in `src/gowj_quality.h`) and their libraries are not packed. The plugin still builds with them for development. The stock ReXGlue graphics plugin knows nothing about upscalers. The repository carries a patch set
+The stock ReXGlue graphics plugin knows nothing about upscalers. The repository carries a patch set
 (`gpu\patches`) and the new plugin sources (`gpu\files`) that add them. To build with them, run this
 **before** `build.ps1`:
 
@@ -88,10 +88,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build-gpu.ps1
 ```
 
 It clones the ReXGlue SDK at the tested commit (`923c1a5`) into `out\gpu-build`, applies the patches,
-fetches the public NVIDIA DLSS and AMD FidelityFX headers, and builds `rexruntime.dll` and
+fetches the public NVIDIA DLSS, AMD FidelityFX and Intel XeSS SDKs, and builds `rexruntime.dll` and
 `rexgpu-xenos.dll` into `out\gpu`. The first run needs about 3 GB of disk space and 10 to 20 minutes.
-The same step copies the official `nvngx_dlss.dll` and the signed AMD FidelityFX loader and upscaler
-DLLs into `out\gpu`. `build.ps1` then packs the two plugin DLLs into the game exe (the vendor DLLs are not copied while the upscalers are off). Without this step the game
+The same step copies the vendors' signed libraries for DLSS, FSR, XeSS and XeLL into `out\gpu`. `build.ps1` then packs
+the two plugin DLLs into the game exe and puts the vendors' libraries next to it. Without this step the game
 builds and runs with the stock plugin; only the upscaler options do nothing. Add `-Dev` for the
 development tools (frame dumps, D3D12 debug layer).
 

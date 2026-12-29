@@ -298,6 +298,12 @@ static std::atomic<double> g_frame_want[2]{ {0.0}, {0.0} };
 extern "C" float GowjFrameStep(int axis) {
   return axis == 0 || axis == 1 ? g_step[axis].load(std::memory_order_relaxed) : 0.0f;
 }
+// The turn the mouse has asked for that the game has not read yet, in the same units. For the frame warp.
+extern "C" double GowjPendingLook(int axis) {
+  if ((axis != 0 && axis != 1) || !RawLookConsumerLive()) return 0.0;
+  const double scale = REXCVAR_GET(mnk_raw_look_scale) * (axis == 0 ? REXCVAR_GET(mnk_yaw_scale) : -REXCVAR_GET(mnk_pitch_scale));
+  return g_raw_look_units[axis].load(std::memory_order_relaxed) * scale + g_frame_want[axis].load(std::memory_order_relaxed);
+}
 extern "C" double GowjTakeFrameWant(int axis) {
   if (axis != 0 && axis != 1) return 0.0;
   return g_frame_want[axis].exchange(0.0, std::memory_order_relaxed);
@@ -1078,6 +1084,11 @@ static rex::ui::Window* g_test_window = nullptr;
 
 // See InjectInput in gowj_fsr.cpp.
 extern "C" void GowjTestInput(char kind, int a, int b) {
+  if (kind == 'r') {  // raw mouse counts
+    g_raw_look_units[0].fetch_add(float(a));
+    g_raw_look_units[1].fetch_add(float(b));
+    return;
+  }
   if (!g_test_driver) return;
   g_test_window->app_context().CallInUIThread([=] {
     using rex::ui::MouseEvent;

@@ -180,8 +180,7 @@ class GowjApp : public rex::ReXApp {
   // The scale line the tier chose lives in a marked block that is rewritten every boot, so
   // a GPU change or a tuner step takes effect. A draw_resolution_scale_ line written by the
   // user OUTSIDE the block always wins and is never touched (returns false = unmanaged).
-  // force_auto: an upscaler is on, so the frame buffers follow the screen. A resolution the player
-  // picked is set aside (not deleted) and comes back when the upscaler is turned off.
+  // Older versions set the player's line aside behind a mark while an upscaler was on; it comes back here.
   // The player's own draw_resolution_scale_x line (outside the managed block), or 1.
   static int ReadUserScale(const std::filesystem::path& cfg) {
     std::ifstream in(cfg, std::ios::binary);
@@ -200,7 +199,7 @@ class GowjApp : public rex::ReXApp {
   }
   int user_scale_ = 1;
 
-  static bool EnsureAutoResolutionScale(const std::filesystem::path& cfg, int scale, bool force_auto = false) {
+  static bool EnsureAutoResolutionScale(const std::filesystem::path& cfg, int scale) {
     static constexpr const char* kSuspended = "#gowj-suspended# ";
     static constexpr const char* kBegin = "# >>> gowj auto quality (managed block";
     static constexpr const char* kEnd = "# <<< gowj auto quality";
@@ -214,6 +213,8 @@ class GowjApp : public rex::ReXApp {
     bool in_block = false, user_set = false;
     std::istringstream lines(text);
     int legacy = 0;
+    // The default file of the versions without upscalers wrote "off" into every player's copy, next to this key.
+    const bool never_chosen = text.find("\ngowj_upscale_quality") != std::string::npos;
     while (std::getline(lines, line)) {
       // Older builds appended the automatic resolution as plain lines (a header comment, one more
       // comment and the two scale lines) with no marker. Left alone they count as a choice made by
@@ -232,24 +233,18 @@ class GowjApp : public rex::ReXApp {
         }
         legacy = 0;
       }
+      if (never_chosen && line.rfind("gowj_upscale_quality", 0) == 0) continue;
+      if (never_chosen && line.rfind("gowj_upscaler", 0) == 0) line = "gowj_upscaler = \"auto\"";
       if (line.rfind(kBegin, 0) == 0) { in_block = true; continue; }
       if (in_block) {
         if (line.rfind(kEnd, 0) == 0) in_block = false;
         continue;
       }
       if (line.rfind(kSuspended, 0) == 0) {
-        if (force_auto) {
-          kept += line + "\n";
-          continue;
-        }
-        line = line.substr(std::strlen(kSuspended));  // upscaler is off again: the player's choice is back
+        line = line.substr(std::strlen(kSuspended));
       }
       const size_t b = line.find_first_not_of(" \t");
       if (b != std::string::npos && line.compare(b, 22, "draw_resolution_scale_") == 0) {
-        if (force_auto) {
-          kept += std::string(kSuspended) + line + "\n";
-          continue;
-        }
         user_set = true;
       }
       kept += line + "\n";
@@ -386,12 +381,10 @@ class GowjApp : public rex::ReXApp {
     }
 #endif
     const uint32_t height = (have_mode || dm.dmPelsHeight) && dm.dmPelsHeight ? dm.dmPelsHeight : 1080;
-    quality_plan_ = rex::glue::ChooseQualityPlan(height, config_path, dm.dmPelsWidth);
+    quality_plan_ = rex::glue::ChooseQualityPlan(height, config_path);
     quality_plan_ready_ = true;
     // The upscaler (GPU plugin) scales the finished game frame to the screen size.
-    if (!rex::glue::kTemporalUpscalers) {
-      _putenv_s("REX_GOWJ_UPSCALER", "off");  // wins over a leftover gowj_upscaler line in the config
-    } else if (!quality_plan_.upscaler_override.empty() && !std::getenv("REX_GOWJ_UPSCALER")) {
+    if (!quality_plan_.upscaler_override.empty() && !std::getenv("REX_GOWJ_UPSCALER")) {
       _putenv_s("REX_GOWJ_UPSCALER", quality_plan_.upscaler_override.c_str());
       REXLOG_INFO("QUALITY upscaler for this session: {} ({})", quality_plan_.upscaler_override, quality_plan_.reason);
     }
@@ -431,9 +424,8 @@ class GowjApp : public rex::ReXApp {
         env_or("GOWJ_RES_SCALE", std::to_string(quality_plan_.scale).c_str());
     int32_t scale = 1;
     try {
-      // 720p is the default. 1440p (2x) is an experimental, demanding choice the player makes in the
-      // launcher; it is the only larger size that renders correctly.
-      scale = force_scale ? std::clamp(std::stoi(scale_s), 1, 4) : std::clamp(user_scale_, 1, 2);
+      // 720p is the default, 1440p (2x) and 4K (3x) are the player's choice in the launcher.
+      scale = force_scale ? std::clamp(std::stoi(scale_s), 1, 4) : std::clamp(user_scale_, 1, 3);
     } catch (...) {
       scale = 1;
     }
@@ -458,13 +450,7 @@ class GowjApp : public rex::ReXApp {
     // of the guest's bookkeeping (one correctly composed
     // 3840x2160 frame). Setting gowj_render_* in the config still overrides, for
     // anyone who wants the 1080p guest target.
-    // With an upscaler the plan picks the guest frame size from the upscale mode (1080p for
-    // Performance, otherwise the guest's own 720p; 1440p comes from the resolution scale).
-    bool render_ok =
-        quality_plan_.upscaler
-            ? (rex::cvar::SetFlagByName("gowj_render_width", std::to_string(quality_plan_.render_w)) &&
-               rex::cvar::SetFlagByName("gowj_render_height", std::to_string(quality_plan_.render_h)))
-            : (SetIfUnset("gowj_render_width", "0") && SetIfUnset("gowj_render_height", "0"));
+    bool render_ok = SetIfUnset("gowj_render_width", "0") && SetIfUnset("gowj_render_height", "0");
     // The mode the guest is TOLD about (XGetVideoMode / VdQueryVideoMode). It
     // feeds only the aspect ratio the engine multiplies its hardcoded 720 by -
     // it does NOT set the render-target size, which is why raising it alone was
@@ -715,7 +701,7 @@ class GowjApp : public rex::ReXApp {
 #endif
     if (!vfs_overrides.empty()) _putenv_s("GOWJ_VFS_OVERRIDES", vfs_overrides.c_str());
     rex::glue::QualityStartTuner(
-        quality_plan_, EnsureAutoResolutionScale(paths.config_path, quality_plan_.scale, false));
+        quality_plan_, EnsureAutoResolutionScale(paths.config_path, quality_plan_.scale));
     user_scale_ = ReadUserScale(paths.config_path);
     // Nothing logged here: SetupEnvironment runs paths *before* logging, so
     // REXLOG_* calls in this hook are dropped. Paths and the config load are

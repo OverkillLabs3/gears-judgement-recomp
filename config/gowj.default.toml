@@ -68,10 +68,40 @@ use_fuzzy_alpha_epsilon = true
 # gowj_scaling_fix = true     community fix that makes the post-process chain resolution-friendly
 # gowj_occlusion_full_res = true  test occlusion queries against full-resolution depth
 
-# ---------- Temporal upscalers ----------
-# DLSS, FSR 3.1 and FSR 4 are switched off in this release, so these two keys have no effect.
-gowj_upscaler = "off"
-gowj_upscale_quality = -1
+# ---------- Upscaling, HDR and response (Windows) ----------
+# The game draws at draw_resolution_scale_x / _y (1 = 720p, 2 = 1440p, 3 = 4K) and the upscaler rebuilds the
+# picture at your screen's size from several frames, which also does the anti-aliasing.
+#   auto  DLSS on GeForce RTX, XeSS on Intel, FSR on everything else; off on integrated graphics,
+#         and when the game already draws at your screen's size
+#   dlss, xess
+#   fsr   FSR 4 on Radeon cards that can run it, else FSR 3.1
+#   fsr3  always FSR 3.1
+#   off   SMAA and FSR 1 instead
+gowj_upscaler = "auto"
+
+# FSR frame generation: one more picture between every two of the game's. Smoother to look at, but it does not
+# respond faster. Works best from 60 frames per second up. Read at the start of the game.
+gowj_frame_generation = false
+
+# Holds the game back until just before it is needed, so that a frame shows newer input: NVIDIA Reflex,
+# AMD Anti-Lag 2 or Intel XeLL, and the game's own limiter on every other card. off, on or boost.
+gowj_low_latency = "on"
+
+# Turns each finished picture to where you aim right before it is shown. off or on. With your own copy of
+# nvngx_latewarp.dll next to the game it is NVIDIA Reflex 2 Frame Warp, otherwise a built-in one for every card.
+gowj_frame_warp = "off"
+
+# HDR output, when Windows has HDR switched on for the screen. Highlights go up to what the screen can show,
+# the HUD and ordinary white stay at gowj_hdr_paper_white. gowj_hdr_peak = 0 asks the screen.
+gowj_hdr = false
+gowj_hdr_paper_white = 200.0
+gowj_hdr_peak = 0.0
+
+# DLSS 5 Neural Rendering, experimental: GeForce RTX only, and you have to put your own copy of nvngx_dlssnr.dll
+# next to the game. The height is the number of lines the model works on: fewer is faster.
+gowj_neural = false
+gowj_neural_height = 1080
+gowj_neural_strength = 1.0
 
 # Low level only: switch off the game's dynamic lights, shadows, decals, bloom, depth of field,
 # ambient occlusion and other post effects. Applied to a copy of your own game config in the

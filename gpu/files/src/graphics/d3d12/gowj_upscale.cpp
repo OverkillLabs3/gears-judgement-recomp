@@ -3,6 +3,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -14,24 +15,26 @@
 #include <rex/graphics/d3d12/command_processor.h>
 #include <rex/graphics/d3d12/deferred_command_list.h>
 #include <rex/graphics/d3d12/gowj_dlss.h>
+#include <rex/graphics/d3d12/gowj_framegen.h>
 #include <rex/graphics/d3d12/gowj_fsr.h>
+#include <rex/graphics/d3d12/gowj_warp.h>
+#include <rex/graphics/d3d12/gowj_xess.h>
+#include <rex/graphics/d3d12/gowj_motion.h>
+#include <rex/graphics/d3d12/gowj_neural.h>
 #include <rex/graphics/d3d12/gowj_temporal.h>
 #include <rex/graphics/d3d12/texture_cache.h>
 #include <rex/logging.h>
 
-REXCVAR_DEFINE_BOOL(gowj_dlss, false, "gfx", "Run NVIDIA DLSS on the scene colour (needs gowj_temporal)");
-REXCVAR_DEFINE_STRING(gowj_upscaler, "off", "gfx",
-                      "Temporal upscaler: off, dlss, fsr3 (FSR 3.1), fsr4, auto (dlss, else fsr3)");
-REXCVAR_DEFINE_INT32(gowj_upscale_quality, -1, "gfx",
-                     "Upscaler mode: -1 auto (from the quality level: Low performance, Medium balanced, "
-                     "High quality), 0 performance, 1 balanced, 2 quality, 3 ultra performance, "
-                     "4 ultra quality, 5 native (DLAA)");
-REXCVAR_DEFINE_DOUBLE(gowj_render_scale, 0.0, "gfx",
-                      "Scene render scale for the upscaler (0 = from the DLSS quality mode, 1 = native)");
-REXCVAR_DEFINE_BOOL(gowj_dlss_hdr, false, "gfx", "Tell DLSS the scene colour is HDR/linear");
+REXCVAR_DEFINE_STRING(gowj_upscaler, "auto", "gfx",
+                      "Temporal upscaler: off, auto (the best one for the card), dlss, fsr (FSR 4 where the card "
+                      "can run it, else FSR 3.1), fsr3 (always FSR 3.1), xess");
 REXCVAR_DEFINE_INT32(gowj_mv_debug, 0, "gfx",
                      "1 = write the motion vectors into the scene colour instead of the upscaled "
                      "image (debug), 2 = bypass (copy input colour back)");
+
+#ifdef GOWJ_DEV_TOOLS
+REXCVAR_DEFINE_INT32(gowj_jitter_flip, 0, "gfx", "Test: tell the upscaler the jitter with x (1) or y (2) negated");
+#endif
 
 namespace rex::graphics::d3d12::gowj {
 
@@ -73,36 +76,112 @@ cbuffer C : register(b0) {
   uint2 size; uint mode; uint p1;
 };
 Texture2D<float4> src : register(t0);
+Texture2D<float4> with_hud : register(t1);
+Texture2D<float4> without_hud : register(t2);
+SamplerState linear_clamp : register(s0);
 RWTexture2D<unorm float4> dst : register(u0);
+// Catmull-Rom in nine bilinear taps.
+float3 cubic(Texture2D<float4> t, float2 uv, float2 n) {
+  float2 p = uv * n, c = floor(p - 0.5) + 0.5, f = p - c;
+  float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+  float2 a = (c - 1.0) / n, b = (c + w2 / w12) / n, d = (c + 2.0) / n;
+  float3 r = t.SampleLevel(linear_clamp, float2(a.x, a.y), 0).rgb * w0.x * w0.y;
+  r += t.SampleLevel(linear_clamp, float2(b.x, a.y), 0).rgb * w12.x * w0.y;
+  r += t.SampleLevel(linear_clamp, float2(d.x, a.y), 0).rgb * w3.x * w0.y;
+  r += t.SampleLevel(linear_clamp, float2(a.x, b.y), 0).rgb * w0.x * w12.y;
+  r += t.SampleLevel(linear_clamp, float2(b.x, b.y), 0).rgb * w12.x * w12.y;
+  r += t.SampleLevel(linear_clamp, float2(d.x, b.y), 0).rgb * w3.x * w12.y;
+  r += t.SampleLevel(linear_clamp, float2(a.x, d.y), 0).rgb * w0.x * w3.y;
+  r += t.SampleLevel(linear_clamp, float2(b.x, d.y), 0).rgb * w12.x * w3.y;
+  r += t.SampleLevel(linear_clamp, float2(d.x, d.y), 0).rgb * w3.x * w3.y;
+  return r;
+}
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= size.x || id.y >= size.y) return;
-  float4 o = src[id.xy];
-#ifdef KEEP_ALPHA
-  float a = dst[id.xy].a;
-#else
-  float a = 1.0;
-#endif
-  dst[id.xy] = float4(saturate(o.rgb), a);
+  float3 o = saturate(src[id.xy].rgb);
+  // The game's film grain, taken out of its final pass, at the size of the screen.
+  uint2 q = id.xy + uint2(1664525, 22695477) * uint(t0.y);
+  uint h = (q.x * 73856093u) ^ (q.y * 19349663u);
+  h = (h ^ (h >> 16)) * 0x45d9f3bu;
+  h = (h ^ (h >> 16)) * 0x45d9f3bu;
+  h ^= h >> 16;
+  float n = float(h & 0xFFFF) / 65535.0 - 0.5;
+  o += n * t0.x * (1.0 - o) * (1.0 - o);
+  o = saturate(o);
+  if (mode == 1) {
+    // The HUD: where the two pictures differ. Text and solid panels are taken as they are, a faint tint is
+    // added to the upscaled picture so that its detail stays.
+    float2 uv = (id.xy + 0.5) / size, n = t0.zz * float2(1.0, 0.0) + float2(0.0, p0), px = 1.0 / n;
+    float3 near = 0.0;
+    [unroll] for (int i = 0; i < 5; ++i) {
+      float2 at = uv + px * float2(i == 1 ? 1 : i == 2 ? -1 : 0, i == 3 ? 1 : i == 4 ? -1 : 0);
+      near = max(near, abs(with_hud.SampleLevel(linear_clamp, at, 0).rgb - without_hud.SampleLevel(linear_clamp, at, 0).rgb));
+    }
+    if (max(near.r, max(near.g, near.b)) > 0.0015) {
+      float3 w = saturate(cubic(with_hud, uv, n)), b = saturate(cubic(without_hud, uv, n));
+      float m = max(near.r, max(near.g, near.b));
+      o = lerp(saturate(o + w - b), w, smoothstep(0.03, 0.15, m));
+    }
+  }
+  dst[id.xy] = float4(o, 1.0);
 }
+)";
+
+const char kInputHlsl[] = R"(
+Texture2D<float4> src : register(t0);
+RWTexture2D<unorm float4> dst : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) { dst[id.xy] = float4(src[id.xy].rgb, 1.0); }
+)";
+// The nearest depth around each pixel, so that the soft edge of a thing moves with it in the frame warp.
+const char kNearHlsl[] = R"(
+cbuffer C : register(b0) { row_major float4x4 m0; row_major float4x4 m1; float3 t0; float p0; uint2 size; };
+Texture2D<float> src : register(t0);
+RWTexture2D<float> dst : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  float d = 0.0;
+  for (int y = -1; y <= 1; ++y)
+    for (int x = -1; x <= 1; ++x) d = max(d, src[clamp(int2(id.xy) + int2(x, y), 0, int2(size) - 1)]);
+  dst[id.xy] = d;
+}
+)";
+const char kCopyHlsl[] = R"(
+Texture2D<float4> src : register(t0);
+RWTexture2D<float4> dst : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) { dst[id.xy] = src[id.xy]; }
 )";
 
 struct Job {
   ComPtr<ID3D12Resource> color, depth;
+  ComPtr<ID3D12Resource> hud;  // the picture with the HUD, when colour is without it
   float inv_vp[16], prev_vp[16], tdelta[3];
   uint32_t rw, rh, ow, oh;
   float jx, jy;
+  float tell_x = 1.0f, tell_y = 1.0f;
   bool reset;
   int quality;
   bool hdr;
   int debug;
-  int backend = 0;  // 0 DLSS, 1 FSR
+  int backend = 0;  // 0 DLSS, 1 FSR, 2 XeSS, 3 none (the picture already has its size)
+  float vp[16] = {}, position[3] = {};
+  ID3D12Resource* warped = nullptr;  // owned by g.warped
+  ID3D12Resource* near_depth = nullptr;
+  ID3D12Resource* plain = nullptr;  // owned by g.plain: the final picture without the HUD, for frame generation
+  D3D12_GPU_DESCRIPTOR_HANDLE table_wb_warped = {}, table_copy = {}, table_near = {}, table_plain = {};
   int fsr_major = 3;
   float cam_near = 10.0f, cam_far = 8000.0f, fov_y = 0.9f;
-  D3D12_GPU_DESCRIPTOR_HANDLE table_mv, table_wb;
+  D3D12_GPU_DESCRIPTOR_HANDLE table_mv, table_wb, table_in;
+  ID3D12Resource* input = nullptr;  // owned by g.input: the picture to upscale in plain RGBA
   ID3D12Resource* mv = nullptr;   // owned by g_mv
+  MotionPass* moving = nullptr;
   ID3D12Resource* out = nullptr;     // owned by g.out
   ID3D12Resource* final_ = nullptr;  // owned by g.final_: what the presenter shows
+  float grain = 0.0f;
+  uint32_t seed = 0;
   uint64_t submission = 0;
 };
 
@@ -110,11 +189,11 @@ struct Gpu {
   bool tried = false, ok = false;
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12RootSignature> rs;
-  ComPtr<ID3D12PipelineState> pso_mv, pso_wb;
+  ComPtr<ID3D12PipelineState> pso_mv, pso_wb, pso_in, pso_copy, pso_near;
   ComPtr<ID3D12DescriptorHeap> heap;
   UINT inc = 0;
   bool keep_alpha = false;
-  ComPtr<ID3D12Resource> mv, out, final_;
+  ComPtr<ID3D12Resource> mv, out, final_, input, warped, near_depth, plain;
   uint32_t mv_w = 0, mv_h = 0, out_w = 0, out_h = 0;
   D3D12_RESOURCE_STATES mv_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
   D3D12_RESOURCE_STATES out_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -122,13 +201,13 @@ struct Gpu {
   std::vector<std::unique_ptr<Job>> jobs;
   std::vector<std::pair<uint64_t, ComPtr<ID3D12Resource>>> graveyard;
   ComPtr<ID3D12Resource> depth_tex;
-  uint64_t depth_area = 0;
   uint32_t last_frame = 0;
-  bool dlss_failed = false;
+  bool dlss_failed = false, xess_failed = false, fsr_failed = false;
+  uint32_t vendor = 0;
 };
 Gpu g;
 constexpr uint32_t kSlices = 8;
-constexpr uint32_t kPerSlice = 4;
+constexpr uint32_t kPerSlice = 28;
 
 typedef HRESULT(WINAPI* PFN_Compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*,
                                      LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
@@ -179,13 +258,13 @@ bool InitGpu(D3D12CommandProcessor& cp) {
 
   D3D12_DESCRIPTOR_RANGE ranges[2] = {};
   ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-  ranges[0].NumDescriptors = 1;
+  ranges[0].NumDescriptors = 3;
   ranges[0].BaseShaderRegister = 0;
   ranges[0].OffsetInDescriptorsFromTableStart = 0;
   ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
   ranges[1].NumDescriptors = 1;
   ranges[1].BaseShaderRegister = 0;
-  ranges[1].OffsetInDescriptorsFromTableStart = 1;
+  ranges[1].OffsetInDescriptorsFromTableStart = 3;
   D3D12_ROOT_PARAMETER params[2] = {};
   params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
   params[0].Constants.ShaderRegister = 0;
@@ -198,6 +277,12 @@ bool InitGpu(D3D12CommandProcessor& cp) {
   D3D12_ROOT_SIGNATURE_DESC rsd = {};
   rsd.NumParameters = 2;
   rsd.pParameters = params;
+  D3D12_STATIC_SAMPLER_DESC sampler = {};
+  sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+  sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+  sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  rsd.NumStaticSamplers = 1;
+  rsd.pStaticSamplers = &sampler;
   ComPtr<ID3DBlob> rsblob, rserr;
   if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &rsblob, &rserr)) ||
       FAILED(dev->CreateRootSignature(0, rsblob->GetBufferPointer(), rsblob->GetBufferSize(),
@@ -209,7 +294,10 @@ bool InitGpu(D3D12CommandProcessor& cp) {
   D3D_SHADER_MACRO defs[] = {{"KEEP_ALPHA", "1"}, {nullptr, nullptr}};
   (void)defs;
   g.pso_wb = MakePso(dev, g.rs.Get(), kWritebackHlsl, "gowj_writeback", nullptr);  // alpha = 1: a fresh image
-  if (!g.pso_mv || !g.pso_wb) return false;
+  g.pso_in = MakePso(dev, g.rs.Get(), kInputHlsl, "gowj_input", nullptr);
+  g.pso_copy = MakePso(dev, g.rs.Get(), kCopyHlsl, "gowj_copy", nullptr);
+  g.pso_near = MakePso(dev, g.rs.Get(), kNearHlsl, "gowj_near", nullptr);
+  if (!g.pso_mv || !g.pso_wb || !g.pso_in || !g.pso_copy || !g.pso_near) return false;
 
   D3D12_DESCRIPTOR_HEAP_DESC hd = {};
   hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -236,6 +324,7 @@ ComPtr<ID3D12Resource> MakeTex(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_F
   d.Format = fmt;
   d.SampleDesc.Count = 1;
   d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  if (fmt == DXGI_FORMAT_R16G16_FLOAT) d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
   ComPtr<ID3D12Resource> r;
   if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, state, nullptr,
                                           IID_PPV_ARGS(&r))))
@@ -312,6 +401,20 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
   consts[36] = j.rw;
   consts[37] = j.rh;
 
+  Barrier(list, j.input, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  list->SetComputeRoot32BitConstants(0, 40, consts, 0);
+  if (j.near_depth) {
+    Barrier(list, j.near_depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list->SetPipelineState(g.pso_near.Get());
+    list->SetComputeRootDescriptorTable(1, j.table_near);
+    list->Dispatch((j.rw + 7) / 8, (j.rh + 7) / 8, 1);
+    Barrier(list, j.near_depth, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  }
+  list->SetPipelineState(g.pso_in.Get());
+  list->SetComputeRootDescriptorTable(1, j.table_in);
+  list->Dispatch((j.rw + 7) / 8, (j.rh + 7) / 8, 1);
+  Barrier(list, j.input, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
   // 1. Camera motion vectors.
   Barrier(list, j.mv, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -319,15 +422,21 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
   list->SetComputeRoot32BitConstants(0, 40, consts, 0);
   list->SetComputeRootDescriptorTable(1, j.table_mv);
   list->Dispatch((j.rw + 7) / 8, (j.rh + 7) / 8, 1);
-  Barrier(list, j.mv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  if (j.moving) {
+    // The things that moved by themselves are drawn over it.
+    Barrier(list, j.mv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    MotionRecord(list, j.moving);
+    Barrier(list, j.mv, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  } else {
+    Barrier(list, j.mv, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  }
 
   bool have_out = false;
   if (j.debug != 1 && j.debug != 2) {
     // 2. The temporal upscaler (DLSS or FSR).
     if (j.backend == 1) {
       FsrEval e;
-      e.color = j.color.Get();
+      e.color = j.input;
       e.depth = j.depth.Get();
       e.motion = j.mv;
       e.output = j.out;
@@ -335,17 +444,18 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
       e.render_h = j.rh;
       e.out_w = j.ow;
       e.out_h = j.oh;
-      e.jitter_x = j.jx;
-      e.jitter_y = j.jy;
+      e.jitter_x = j.jx * j.tell_x;
+      e.jitter_y = j.jy * j.tell_y;
       e.reset = j.reset;
       e.camera_near = j.cam_near;
       e.camera_far = j.cam_far;
       e.fov_y = j.fov_y;
       e.wanted_major = j.fsr_major;
       have_out = FsrEvaluate(list, e);
-    } else {
-      DlssEval e;
-      e.color = j.color.Get();
+      if (!have_out) g.fsr_failed = true;
+    } else if (j.backend == 2) {
+      XessEval e;
+      e.color = j.input;
       e.depth = j.depth.Get();
       e.motion = j.mv;
       e.output = j.out;
@@ -353,14 +463,87 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
       e.render_h = j.rh;
       e.out_w = j.ow;
       e.out_h = j.oh;
-      e.jitter_x = j.jx;
-      e.jitter_y = j.jy;
+      e.jitter_x = j.jx * j.tell_x;
+      e.jitter_y = j.jy * j.tell_y;
+      e.reset = j.reset;
+      e.quality = j.quality;
+      have_out = XessEvaluate(list, e);
+      if (!have_out) g.xess_failed = true;
+    } else if (j.backend == 3) {
+      list->SetPipelineState(g.pso_copy.Get());
+      list->SetComputeRootDescriptorTable(1, j.table_copy);
+      list->Dispatch((j.ow + 7) / 8, (j.oh + 7) / 8, 1);
+      have_out = true;
+    } else {
+      DlssEval e;
+      e.color = j.input;
+      e.depth = j.depth.Get();
+      e.motion = j.mv;
+      e.output = j.out;
+      e.render_w = j.rw;
+      e.render_h = j.rh;
+      e.out_w = j.ow;
+      e.out_h = j.oh;
+      e.jitter_x = j.jx * j.tell_x;
+      e.jitter_y = j.jy * j.tell_y;
       e.reset = j.reset;
       e.hdr = j.hdr;
       e.quality = j.quality;
       have_out = DlssEvaluate(list, e);
+      if (!have_out) g.dlss_failed = true;
     }
-    if (!have_out) g.dlss_failed = true;
+  }
+  if (have_out && NeuralEnabled()) {
+    NeuralFrame f;
+    f.picture = j.out;
+    f.depth = j.depth.Get();
+    f.motion = j.mv;
+    f.width = j.ow;
+    f.height = j.oh;
+    f.render_w = j.rw;
+    f.render_h = j.rh;
+    f.reset = j.reset;
+    NeuralRecord(g.device.Get(), list, f);
+  }
+  if (have_out && FrameGenActive()) {
+    FrameGenInput in;
+    in.depth = j.depth.Get();
+    in.motion = j.mv;
+    in.render_w = j.rw;
+    in.render_h = j.rh;
+    in.jitter_x = j.jx;
+    in.jitter_y = j.jy;
+    in.near_plane = j.cam_near;
+    in.far_plane = j.cam_far;
+    in.fov_y = j.fov_y;
+    in.reset = j.reset;
+    for (int i = 0; i < 3; ++i) {
+      in.right[i] = j.vp[i * 4];
+      in.up[i] = j.vp[i * 4 + 1];
+      in.forward[i] = j.vp[i * 4 + 3];
+      in.position[i] = j.position[i];
+    }
+    for (float* v : {in.right, in.up}) {
+      const float n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      for (int i = 0; i < 3 && n > 0; ++i) v[i] /= n;
+    }
+    FrameGenPrepare(g.device.Get(), list, in);
+  }
+  // Frame warp, at the last moment: the aim is read now.
+  bool warped = false;
+  if (have_out && j.warped && j.near_depth) {
+    Barrier(list, j.out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    WarpFrame w;
+    w.color = j.out;
+    w.depth = j.near_depth;
+    w.output = j.warped;
+    w.width = j.ow;
+    w.height = j.oh;
+    w.depth_width = j.rw;
+    w.depth_height = j.rh;
+    w.view_projection = j.vp;
+    warped = WarpRecord(g.device.Get(), list, w);
+    Barrier(list, j.out, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   }
   // The upscaler (NGX / FidelityFX) rebinds its own heaps and root signature.
   list->SetDescriptorHeaps(1, heaps);
@@ -368,7 +551,8 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
 
   if (have_out) {
     // 3. Convert the upscaler's output into the image the presenter shows (R10G10B10A2).
-    Barrier(list, j.out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+    ID3D12Resource* shown = warped ? j.warped : j.out;
+    Barrier(list, shown, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     Barrier(list, j.final_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -376,50 +560,55 @@ void RunJob(ID3D12GraphicsCommandList* list, void* user) {
     uint32_t wb[40] = {};
     wb[36] = j.ow;
     wb[37] = j.oh;
+    const float more[4] = {j.grain, float(j.seed), float(j.rw), float(j.rh)};
+    std::memcpy(wb + 32, more, sizeof more);
+    wb[38] = j.hud ? 1 : 0;
     list->SetComputeRoot32BitConstants(0, 40, wb, 0);
-    list->SetComputeRootDescriptorTable(1, j.table_wb);
+    list->SetComputeRootDescriptorTable(1, warped ? j.table_wb_warped : j.table_wb);
     list->Dispatch((j.ow + 7) / 8, (j.oh + 7) / 8, 1);
     Barrier(list, j.final_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    Barrier(list, j.out, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+    if (j.plain) {
+      wb[38] = 0;
+      Barrier(list, j.plain, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      list->SetComputeRoot32BitConstants(0, 40, wb, 0);
+      list->SetComputeRootDescriptorTable(1, j.table_plain);
+      list->Dispatch((j.ow + 7) / 8, (j.oh + 7) / 8, 1);
+      Barrier(list, j.plain, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    Barrier(list, shown, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   }
 }
 
 }  // namespace
 
-// 0 = off, 1 = DLSS, 2 = FSR 3.1, 3 = FSR 4.
+// 0 = off, 1 = DLSS, 2 = FSR 3.1, 3 = the newest FSR for the card, 4 = XeSS.
 static int SelectedBackend() {
   const std::string& u = REXCVAR_GET(gowj_upscaler);
-  if (u == "off") return 0;  // explicit off wins over the legacy gowj_dlss switch
-  if (u == "dlss") return 1;
-  if (u == "fsr3" || u == "fsr") return 2;
-  if (u == "fsr4") return 3;
-  if (u == "auto") return g.dlss_failed ? 2 : 1;
-  return REXCVAR_GET(gowj_dlss) ? 1 : 0;
+  if (u == "off") return 0;
+  if (u == "dlss") return g.dlss_failed ? 3 : 1;
+  if (u == "fsr3") return 2;
+  if (u == "fsr" || u == "fsr4") return 3;
+  if (u == "xess") return g.xess_failed ? 3 : 4;
+  // The best one for the card: DLSS on GeForce RTX, XeSS on Intel, FSR everywhere else.
+  if (u == "auto") return !g.dlss_failed && g.vendor == 0x10DE ? 1 : !g.xess_failed && g.vendor == 0x8086 ? 4 : 3;
+  return 0;
 }
 
 int SelectedUpscaler() { return SelectedBackend(); }
 
-bool UpscaleEnabled() { return SelectedBackend() != 0; }
+std::atomic<bool> g_want_plain{false};
+bool WantPlain() { return FrameGenActive() || g_want_plain.load(std::memory_order_relaxed); }
 
-bool RenderScale(uint32_t out_w, uint32_t out_h, float* fx, float* fy, uint32_t* rw, uint32_t* rh) {
-  *fx = *fy = 1.0f;
-  *rw = out_w;
-  *rh = out_h;
-  return false;  // the whole guest frame is rendered at the render size; nothing is shrunk any more
-}
+bool UpscaleEnabled() { return SelectedBackend() != 0 || WarpEnabled() || FrameGenActive() || NeuralEnabled(); }
 
-// The game resolves depth more than once per frame (the full-size scene depth, then smaller copies
-// for effects). The largest one is the scene depth the upscaler needs.
+// The game resolves depth more than once per frame. Only the copy with the size of the scene is wanted.
 void NoteDepthTexture(ID3D12Resource* depth) {
-  if (!depth) return;
+  if (!depth || g.depth_tex) return;
   const D3D12_RESOURCE_DESC d = depth->GetDesc();
-  const uint64_t area = d.Width * uint64_t(d.Height);
-  if (!g.depth_tex || area >= g.depth_area) {
-    g.depth_tex = depth;
-    g.depth_area = area;
-  }
+  const FrameState& st = State();
+  if (d.Width == uint64_t(st.scene_w) * st.scale_x && d.Height == st.scene_h * st.scale_y) g.depth_tex = depth;
 }
 
 // The scaling ratio picks the DLSS mode: the render size is whatever the game was set to draw at.
@@ -445,7 +634,7 @@ static bool TargetSize(uint32_t* w, uint32_t* h) {
   return tw >= 640 && th >= 360;
 }
 
-bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_w, uint32_t in_h,
+bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, ID3D12Resource* without_hud, uint32_t mapping, uint32_t in_w, uint32_t in_h,
                   FinalImage& result) {
   FrameState& st = State();
   // Retire finished jobs and graveyard entries.
@@ -464,9 +653,18 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
   // This frame's depth; the next frame starts with none.
   ComPtr<ID3D12Resource> frame_depth = std::move(g.depth_tex);
   g.depth_tex.Reset();
-  g.depth_area = 0;
   if (!UpscaleEnabled()) return false;
-  if (g.dlss_failed) {
+  if (!g.vendor) {
+    const LUID luid = cp.GetD3D12Provider().GetDevice()->GetAdapterLuid();
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 desc = {};
+    g.vendor = 1;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+        SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter))) && SUCCEEDED(adapter->GetDesc1(&desc)))
+      g.vendor = desc.VendorId;
+  }
+  if (g.fsr_failed && (SelectedBackend() == 2 || SelectedBackend() == 3)) {
     SetUpscaleStatus("Upscaler: failed (see log)");
     return false;
   }
@@ -510,24 +708,26 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
     return false;
   }
 
-  const int backend_sel = SelectedBackend();  // 1 DLSS, 2 FSR 3.1, 3 FSR 4
-  if (backend_sel == 1) {
-    if (!DlssInit(g.device.Get())) {
-      g.dlss_failed = true;
-      SetUpscaleStatus(DlssCompiledIn() ? "DLSS: unavailable (NGX init failed or no nvngx_dlss.dll)"
-                                        : "DLSS: not built into this plugin");
-      return false;
-    }
-  } else {
+  // One that does not run on this card hands over to FSR, which runs on every one.
+  int backend_sel = SelectedBackend();  // 0: nothing to upscale, only the warp
+  if (backend_sel == 1 && !DlssInit(g.device.Get())) {
+    g.dlss_failed = true;
+    backend_sel = SelectedBackend();
+  }
+  if (backend_sel == 4 && !XessInit(g.device.Get())) {
+    g.xess_failed = true;
+    backend_sel = SelectedBackend();
+  }
+  if (backend_sel == 2 || backend_sel == 3) {
     if (!FsrInit(g.device.Get())) {
-      g.dlss_failed = true;
+      g.fsr_failed = true;
       SetUpscaleStatus("FSR: unavailable (amd_fidelityfx_loader_dx12.dll / upscaler DLL missing)");
       return false;
     }
   }
 
   // Output: the screen size at the frame's aspect ratio (never below the frame itself).
-  uint32_t oh = std::max(th, in_h);
+  uint32_t oh = backend_sel ? std::max(th, in_h) : in_h;
   uint32_t ow = uint32_t(std::lround(double(oh) * in_w / in_h));
   if (ow > tw && tw >= in_w) {
     ow = tw;
@@ -536,10 +736,14 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
   ow = std::max(ow, in_w);
   oh = std::max(oh, in_h);
   const uint32_t rw = in_w, rh = in_h;
+  CaptureFinalIfRequested(cp, color);
+  if (without_hud) CaptureFinalIfRequested(cp, without_hud, "nohud");
 
   // (Re)create the motion-vector, upscaler-output and final images.
   if (!g.mv || g.mv_w != rw || g.mv_h != rh) {
     if (g.mv) g.graveyard.emplace_back(cp.GetCurrentSubmission(), g.mv);
+    if (g.input) g.graveyard.emplace_back(cp.GetCurrentSubmission(), g.input);
+    g.input = MakeTex(g.device.Get(), rw, rh, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     g.mv = MakeTex(g.device.Get(), rw, rh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     g.mv_w = rw;
     g.mv_h = rh;
@@ -553,22 +757,45 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
     g.out_w = ow;
     g.out_h = oh;
   }
-  if (!g.mv || !g.out || !g.final_) return false;
+  if (!g.mv || !g.out || !g.final_ || !g.input) return false;
+  if (WarpEnabled() && (!g.warped || g.warped->GetDesc().Width != ow || g.warped->GetDesc().Height != oh)) {
+    if (g.warped) g.graveyard.emplace_back(cp.GetCurrentSubmission(), g.warped);
+    g.warped = MakeTex(g.device.Get(), ow, oh, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  }
+  if (WantPlain() && (!g.plain || g.plain->GetDesc().Width != ow || g.plain->GetDesc().Height != oh)) {
+    if (g.plain) g.graveyard.emplace_back(cp.GetCurrentSubmission(), g.plain);
+    g.plain = MakeTex(g.device.Get(), ow, oh, DXGI_FORMAT_R10G10B10A2_UNORM, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+  }
+  if (WarpEnabled() && (!g.near_depth || g.near_depth->GetDesc().Width != rw || g.near_depth->GetDesc().Height != rh)) {
+    if (g.near_depth) g.graveyard.emplace_back(cp.GetCurrentSubmission(), g.near_depth);
+    g.near_depth = MakeTex(g.device.Get(), rw, rh, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  }
 
   auto job = std::make_unique<Job>();
-  job->color = color;
+  job->color = without_hud ? without_hud : color;
+  if (without_hud) job->hud = color;
   job->depth = frame_depth;
   job->rw = rw;
   job->rh = rh;
+  st.upscale_ratio = backend_sel ? float(oh) / float(rh) : 1.0f;
+  st.sharper_mips = uint32_t(std::clamp(4.0f * std::log2(st.upscale_ratio) + 0.5f, 0.0f, 15.0f));
   job->ow = ow;
   job->oh = oh;
   job->mv = g.mv.Get();
+  job->input = g.input.Get();
   job->out = g.out.Get();
   job->final_ = g.final_.Get();
   const int mode = ModeFromRatio(double(rh) / double(oh));
   job->quality = mode;
-  job->backend = backend_sel == 1 ? 0 : 1;
-  job->fsr_major = (backend_sel == 3 && FsrHasFsr4()) ? 4 : 3;
+  job->backend = backend_sel == 1 ? 0 : backend_sel == 4 ? 2 : backend_sel == 0 ? 3 : 1;
+  if (WarpEnabled()) {
+    job->warped = g.warped.Get();
+    job->near_depth = g.near_depth.Get();
+  }
+  if (WantPlain()) job->plain = g.plain.Get();
+  std::memcpy(job->vp, cam.c, sizeof job->vp);
+  for (int i = 0; i < 3; ++i) job->position[i] = -cam.c[5][i];
+  job->fsr_major = backend_sel == 2 ? 3 : 0;
   {
     const float f = cam.c[2][1] > 1e-3f ? cam.c[2][1] : 2.0f;  // world-z scale of clip.y
     job->fov_y = 2.0f * std::atan(1.0f / f);
@@ -580,6 +807,15 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
     }
   }
   job->hdr = false;
+  job->grain = st.ended_grain;
+  job->seed = st.ended_frame & 0xFFF;
+  {
+    static bool logged = false;
+    if (!logged && st.ended_grain != 0.0f) {
+      logged = true;
+      REXGPU_WARN("GOWJ upscale: film grain {:.4f} is added after upscaling", st.ended_grain);
+    }
+  }
   job->debug = 0;
   // The frame was jittered only if earlier swaps went through the upscaler; otherwise this is the
   // first frame of a run and the history has to start over.
@@ -587,6 +823,12 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
   if (st.ended_jittered) JitterPixelsForFrame(st.ended_frame, jp);
   job->jx = jp[0];
   job->jy = jp[1];
+#ifdef GOWJ_DEV_TOOLS
+  if (const int flip = REXCVAR_GET(gowj_jitter_flip)) {
+    if (flip & 1) job->tell_x = -1.0f;
+    if (flip & 2) job->tell_y = -1.0f;
+  }
+#endif
   job->reset = !st.ended_jittered || (st.ended_frame - g.last_frame) > 3;
   g.last_frame = st.ended_frame;
 
@@ -601,10 +843,13 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
     job->inv_vp[i] = float(inv[i]);
     job->prev_vp[i] = float(prv[i]);
   }
-  for (int k = 0; k < 3; ++k) job->tdelta[k] = prev.c[13][k] - cam.c[13][k];
+  // The matrix is relative to the camera: c5 (the engine's PreViewTranslation) carries where the camera stands.
+  for (int k = 0; k < 3; ++k) job->tdelta[k] = prev.c[5][k] - cam.c[5][k];
   float td = std::sqrt(job->tdelta[0] * job->tdelta[0] + job->tdelta[1] * job->tdelta[1] +
                        job->tdelta[2] * job->tdelta[2]);
   if (td > 5000.0f) job->reset = true;  // teleport / camera cut
+
+  job->moving = MotionPrepare(cp, job->mv, job->depth.Get(), rw, rh, job->jx, job->jy);
 
   // Descriptors (this job's slice of the ring).
   uint32_t slice = (g.slice++) % kSlices;
@@ -612,11 +857,11 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
   D3D12_GPU_DESCRIPTOR_HANDLE gpu = g.heap->GetGPUDescriptorHandleForHeapStart();
   cpu.ptr += size_t(slice) * kPerSlice * g.inc;
   gpu.ptr += uint64_t(slice) * kPerSlice * g.inc;
-  auto srv = [&](ID3D12Resource* r, DXGI_FORMAT f, uint32_t idx) {
+  auto srv = [&](ID3D12Resource* r, DXGI_FORMAT f, uint32_t idx, uint32_t map = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d = {};
     d.Format = f;
     d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    d.Shader4ComponentMapping = map;
     d.Texture2D.MipLevels = 1;
     D3D12_CPU_DESCRIPTOR_HANDLE h = cpu;
     h.ptr += size_t(idx) * g.inc;
@@ -631,37 +876,76 @@ bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_
     g.device->CreateUnorderedAccessView(r, nullptr, &d, h);
   };
   srv(job->depth.Get(), DXGI_FORMAT_R32_FLOAT, 0);
-  uav(job->mv, DXGI_FORMAT_R16G16_FLOAT, 1);
-  srv(job->out, DXGI_FORMAT_R16G16B16A16_FLOAT, 2);
-  uav(job->final_, DXGI_FORMAT_R10G10B10A2_UNORM, 3);
+  for (uint32_t i : {1u, 2u}) srv(job->depth.Get(), DXGI_FORMAT_R32_FLOAT, i);
+  uav(job->mv, DXGI_FORMAT_R16G16_FLOAT, 3);
+  srv(job->out, DXGI_FORMAT_R16G16B16A16_FLOAT, 4);
+  const DXGI_FORMAT frame_format = cd.Format == DXGI_FORMAT_R10G10B10A2_TYPELESS  ? DXGI_FORMAT_R10G10B10A2_UNORM
+                                   : cd.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM
+                                   : cd.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ? DXGI_FORMAT_B8G8R8A8_UNORM
+                                                                                : cd.Format;
+  srv(job->hud ? job->hud.Get() : job->color.Get(), frame_format, 5, mapping);
+  srv(job->color.Get(), frame_format, 6, mapping);
+  uav(job->final_, DXGI_FORMAT_R10G10B10A2_UNORM, 7);
+  for (uint32_t i : {8u, 9u, 10u}) srv(job->color.Get(), frame_format, i, mapping);
+  uav(job->input, DXGI_FORMAT_R8G8B8A8_UNORM, 11);
+  srv(job->warped ? job->warped : job->out, DXGI_FORMAT_R16G16B16A16_FLOAT, 12);
+  srv(job->hud ? job->hud.Get() : job->color.Get(), frame_format, 13, mapping);
+  srv(job->color.Get(), frame_format, 14, mapping);
+  uav(job->final_, DXGI_FORMAT_R10G10B10A2_UNORM, 15);
+  for (uint32_t i : {16u, 17u, 18u}) srv(job->input, DXGI_FORMAT_R8G8B8A8_UNORM, i);
+  uav(job->out, DXGI_FORMAT_R16G16B16A16_FLOAT, 19);
+  if (job->near_depth) {
+    for (uint32_t i : {20u, 21u, 22u}) srv(job->depth.Get(), DXGI_FORMAT_R32_FLOAT, i);
+    uav(job->near_depth, DXGI_FORMAT_R32_FLOAT, 23);
+  }
   job->table_mv = gpu;
   job->table_wb = gpu;
-  job->table_wb.ptr += 2ull * g.inc;
+  job->table_in = gpu;
+  job->table_in.ptr += 8ull * g.inc;
+  job->table_wb_warped = gpu;
+  job->table_wb_warped.ptr += 12ull * g.inc;
+  if (job->plain) {
+    srv(job->out, DXGI_FORMAT_R16G16B16A16_FLOAT, 24);
+    srv(job->color.Get(), frame_format, 25, mapping);
+    srv(job->color.Get(), frame_format, 26, mapping);
+    uav(job->plain, DXGI_FORMAT_R10G10B10A2_UNORM, 27);
+  }
+  job->table_plain = gpu;
+  job->table_plain.ptr += 24ull * g.inc;
+  job->table_copy = gpu;
+  job->table_copy.ptr += 16ull * g.inc;
+  job->table_near = gpu;
+  job->table_near.ptr += 20ull * g.inc;
+  job->table_wb.ptr += 4ull * g.inc;
 
   {
     static const char* kNames[] = {"Performance", "Balanced", "Quality", "Ultra Performance", "Ultra Quality", "Native"};
     char buf[160];
-    if (job->backend == 0) {
-      std::snprintf(buf, sizeof buf, "DLSS %s: render %ux%u, output %ux%u", mode == 5 ? "DLAA" : kNames[mode], rw, rh,
-                    ow, oh);
-    } else {
-      std::snprintf(buf, sizeof buf, "FSR %s %s: render %ux%u, output %ux%u%s", job->fsr_major == 4 ? "4" : "3.1",
-                    kNames[mode], rw, rh, ow, oh,
-                    (backend_sel == 3 && job->fsr_major != 4) ? "  (FSR 4 unavailable)" : "");
-    }
-    SetUpscaleStatus(buf);
+    const std::string name = job->backend == 0   ? mode == 5 ? "DLAA" : "DLSS"
+                             : job->backend == 2 ? "XeSS"
+                                                 : "FSR " + std::string(*FsrProviderName() ? FsrProviderName() : "...");
+    std::snprintf(buf, sizeof buf, "%s %s: render %ux%u, output %ux%u", name.c_str(), kNames[mode], rw, rh, ow, oh);
+    SetUpscaleStatus(backend_sel ? buf : "");
   }
   job->submission = cp.GetCurrentSubmission();
   st.last_upscaled_frame = st.ended_frame;
-  st.jitter_next = true;
+  st.jitter_next = backend_sel != 0;
   cp.SubmitBarriers();
   cp.GetDeferredCommandList().Callback(&RunJob, job.get());
+  CaptureMotionIfRequested(cp, job->mv);
   cp.InvalidateBindingsAfterExternalCommands();
   result.resource = g.final_.Get();
   result.w = ow;
   result.h = oh;
   g.jobs.push_back(std::move(job));
   return true;
+}
+
+extern "C" __declspec(dllexport) void gowj_want_picture_without_hud(bool want) { g_want_plain.store(want, std::memory_order_relaxed); }
+
+// For the game executable: the last upscaled picture without its HUD if it has this size, else null.
+extern "C" __declspec(dllexport) ID3D12Resource* gowj_picture_without_hud(uint32_t width, uint32_t height) {
+  return g.plain && g.out_w == width && g.out_h == height && State().last_upscaled_frame + 2 >= State().ended_frame ? g.plain.Get() : nullptr;
 }
 
 }  // namespace rex::graphics::d3d12::gowj

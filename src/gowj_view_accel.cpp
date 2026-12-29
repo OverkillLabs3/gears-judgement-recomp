@@ -18,6 +18,8 @@
 // parameter from the FFrame), then the axis is restored and the timer held at 0.
 
 #include "gowj_view_accel.h"
+#include "gowj_aim.h"
+#include "gowj_latency.h"
 #include "gowj_native_input.h"
 
 #include "gowj_platform.h"
@@ -47,6 +49,10 @@ REXCVAR_DEFINE_BOOL(mnk_uncapped_look, true, "mnk",
                     "Write the mouse's full angle into the game's look axes after "
                     "the input handler's +/-1 clamp, so fast flicks are not capped "
                     "at the thumbstick's maximum turn rate.");
+
+REXCVAR_DEFINE_BOOL(mnk_look_smoothing, false, "mnk",
+                    "Keep the game's easing of the look speed on mouse look. It is made for a thumbstick and lets "
+                    "the camera glide on for a third of a second after the mouse has stopped.");
 
 namespace {
 
@@ -158,13 +164,39 @@ void ProbeSelfOnce(uint8_t* base, uint32_t self) {
   rex::glue::NativeInputStartNameScan(base);
 }
 
+// GearPlayerInput eases the look speed towards what the stick asks for (LookDecelInterpSpeed,
+// LookDecelInterpSpeed_Targeting and LookAccelInterpSpeed in Xbox360-GearInput.ini: 17.5, 25 and 15 per second,
+// at +680, +684 and +688 of the object). Half of a mouse movement arrived 46 ms late that way. A speed of 0 means
+// no easing in the engine's own interpolation function. The stick gets its easing back as soon as it is used.
+void EaseLook(uint8_t* base, uint32_t self, bool ease) {
+  static uint32_t of = 0, speeds[3]{};
+  static bool off = false;
+  if (of != self) {
+    for (int i = 0; i < 3; ++i) {
+      const float v = LoadF(base, self + 680 + uint32_t(i) * 4);
+      if (!(v > 0.5f && v < 200.0f)) return;  // not what is expected there: leave it alone
+    }
+    for (int i = 0; i < 3; ++i) speeds[i] = LoadRaw(base, self + 680 + uint32_t(i) * 4);
+    of = self;
+    off = false;
+  }
+  if (off == !ease) return;
+  off = !ease;
+  for (int i = 0; i < 3; ++i) StoreRaw(base, self + 680 + uint32_t(i) * 4, ease ? speeds[i] : 0);
+}
+
 template <int kAxis, uint32_t kAxisOff, uint32_t kTimerOff, PPCFunc** kOrig>
 void Hook(PPCContext& ctx, uint8_t* base) {
   const uint32_t self = ctx.r3.u32;
+  rex::glue::LatencyNoteGameThread();
   ProbeSelfOnce(base, self);
   const bool strip = self && !REXCVAR_GET(mnk_view_accel) && GowjRawLookLive();
   const uint32_t raw = self ? LoadRaw(base, self + kAxisOff) : 0;
   if (self) Peak(g_peak[kAxis][0], LoadF(base, self + kAxisOff));
+  if (self) {
+    const bool stick = rex::glue::AimStickHeld();
+    if (stick || GowjRawLookLive()) EaseLook(base, self, stick || REXCVAR_GET(mnk_look_smoothing));
+  }
   if (self) {
     g_gp_samples.fetch_add(1, std::memory_order_relaxed);
     if (__builtin_bswap32(LoadRaw(base, self + 228)) & 0x80000000u) g_gp_set_entry.fetch_add(1, std::memory_order_relaxed);
@@ -199,6 +231,7 @@ void Hook(PPCContext& ctx, uint8_t* base) {
       StoreRaw(base, self + kAxisOff, __builtin_bswap32(bits));
     }
   }
+  if (self && GowjRawLookLive()) rex::glue::AimMouse(kAxis, rex::glue::LatencyFrame(), want);
   if (self) Peak(g_peak[kAxis][1], LoadF(base, self + kAxisOff));
   g_calls[kAxis].fetch_add(1, std::memory_order_relaxed);
   MaybeReport();

@@ -56,10 +56,15 @@ that work at once.
 | **Keyboard and mouse** | Real keyboard and mouse input into the game's own controls (no gamepad emulation in play), fully rebindable, with raw mouse look: no smoothing, no acceleration, frame-rate independent. Menus work with the mouse and show keyboard prompts. Xbox and other controllers work too. |
 | **Frame limiter and unlock** | Default 60 fps with evenly spaced frames. Set **Frame limit: Unlocked** in the launcher for a fully unlocked frame rate (it also turns vsync off). **F8** switches the limiter off and on in game. The game's own 62 fps cap is lifted when unlocked. |
 | **Launcher** | Every setting and key binding in one window, with **Play**. It shows **Update** when a new release is out and installs it; settings and saves stay. **Check for new versions** on the General page turns that off. |
-| **In-game menu** | **Insert** opens it: frame limit, anti-aliasing, FSR, sharpness, film grain, mouse, sound. A change shows at once and is saved. |
+| **In-game menu** | **Insert** opens it: frame limit, upscaler, sharpness, film grain, HDR, low latency, mouse, sound. A change shows at once and is saved. |
 | **Performance overlay** | **F12** shows frame rate and frame time; pressed again it adds 1% and 0.1% lows and a frame time graph. |
 | **Up to 4K** | The game can draw at 720p (original), 1440p or 4K, with correct colours at each. |
-| **SMAA + FSR** | SMAA anti-aliasing and AMD FSR 1.0 upscaling/sharpening of the final image, each switchable. |
+| **DLSS, FSR 4 / 3.1, XeSS** | Rebuilds a 1440p or 4K picture from 720p. *Auto* takes the best one for your card. |
+| **Frame generation** | AMD FSR frame generation, on every card. |
+| **Reflex, Anti-Lag 2, XeLL** | 13.5 ms from input to finished picture instead of 44 ms at 60 FPS. Optional frame warp on every card, or Reflex 2 with your own NVIDIA file. |
+| **HDR** | Fire, sparks and lamps use the brightness of an HDR screen. |
+| **Neural rendering** | Experimental DLSS 5, with your own NVIDIA file. |
+| **SMAA + FSR 1** | For integrated graphics, or when the upscaler is off. |
 | **Lighter Low level** | Only on the **Low** quality level, the engine's heaviest effects (dynamic lights and shadows, decals, bloom, depth of field, ambient occlusion and similar) are turned off to help weak graphics cards and handhelds. Medium and High are never touched, and the game folder is not modified. It can be switched off in the launcher. |
 | **Automatic quality** | Low / Medium / High chosen from your GPU, lowered for the next launch if 60 fps is not held. |
 | **Shader and pipeline cache** | Compiled graphics pipelines are remembered on disk, so each area stutters only the first time. |
@@ -128,7 +133,8 @@ buttons.
 - **Menus have no mouse cursor.** The game was not designed for one; the mouse moves the selection.
 - Thin, distant geometry (antennas, wires) can shimmer, because there is no temporal anti-aliasing.
 - The game renders at 720p by default. 1440p and 4K need a fast graphics card. *Renderer: Fast* roughly halves their cost. Unlocked, one scene of the first mission ran at 114 fps in 720p, 96 in 1440p and 71 in 4K with it (RTX 5070 Ti).
-- DLSS and FSR 3.1/4 temporal upscaling is not in this release. It flickered while moving at the render sizes the game can draw, so it is paused until that is fixed.
+- FSR 4, Anti-Lag 2, XeLL and XeSS on Intel cards are built in but were never run on such a card; the development PC has an RTX 5070 Ti.
+- Upscalers, frame generation, HDR, low latency and the frame warp are Windows only.
 - Windows only.
 
 ## Building from source
@@ -158,6 +164,7 @@ cover the game itself, which belongs to its owners and is not included.
 - [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk), the runtime this builds on, which is derived
   from the [Xenia](https://github.com/xenia-project/xenia) project.
 - [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) for the idea and the recompilation approach.
+- NVIDIA DLSS and Reflex, AMD FidelityFX and Anti-Lag 2, Intel XeSS and XeLL
 - AMD FidelityFX Super Resolution 1.0 and SMAA (Jimenez et al.), see
   [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 - The Low level engine settings follow the community low-end "Coalesced_INT" mod for Xenia from ModDB. The

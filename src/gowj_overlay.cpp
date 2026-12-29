@@ -22,6 +22,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -242,6 +244,24 @@ int Choice(const char* label, const Option* options, int count, double current, 
   return step == 2 ? (index + 1) % count : index + step;
 }
 
+struct Name {
+  const char* text;
+  const char* value;
+};
+
+void ChoiceOf(const char* label, const char* name, const Name* names, int count, int plain) {
+  const std::string current = Get(name);
+  int index = plain;
+  for (int i = 0; i < count; ++i) {
+    if (current == names[i].value) index = i;
+  }
+  const int step = Row(label, names[index].text, index != plain, index > 0, index < count - 1, true);
+  if (!step) return;
+  const std::string value = names[step == 2 ? (index + 1) % count : index + step].value;
+  // Text needs its quotes in the file: without them the whole file is refused at the next start.
+  if (rex::cvar::SetFlagByName(name, value)) SaveSetting(name, '"' + value + '"');
+}
+
 std::string LimitText(const std::string& hz) { return hz.empty() || hz == "0" ? "unlocked" : hz + " FPS"; }
 
 void SetSensitivity(double percent) {
@@ -267,9 +287,22 @@ void ToggleLimit() {
   Notice("Frame limit: " + LimitText(next));
 }
 
+// NVIDIA's model is the player's own file.
+bool HaveNeuralModel() {
+  static const bool have = [] {
+    std::error_code ec;
+    const char* home = std::getenv("GOWJ_HOME");
+    return std::filesystem::exists("nvngx_dlssnr.dll", ec) || (home && std::filesystem::exists(std::filesystem::path(home) / "nvngx_dlssnr.dll", ec));
+  }();
+  return have;
+}
+
 void DrawMenu(float top) {
   static const Option kLimits[] = {{"30 FPS", 30}, {"60 FPS", 60}, {"90 FPS", 90}, {"120 FPS", 120}, {"UNLOCKED", 1000}};
   static const Option kSoftness[] = {{"SHARPEST", 0}, {"SHARP", 0.25}, {"NORMAL", 0.5}, {"SOFT", 1}, {"SOFTEST", 2}};
+  static const Name kUpscalers[] = {{"OFF", "off"}, {"AUTO", "auto"}, {"DLSS", "dlss"}, {"FSR", "fsr"}, {"FSR 3.1", "fsr3"}, {"XeSS", "xess"}};
+  static const Name kLatency[] = {{"OFF", "off"}, {"ON", "on"}, {"BOOST", "boost"}};
+  static const Name kWarp[] = {{"OFF", "off"}, {"ON", "on"}};
   const float em = ImGui::GetFontSize(), margin = em / 2, width = em * 21.75f;
   const ImVec2 display = ImGui::GetIO().DisplaySize;
   bool open = true;
@@ -285,14 +318,23 @@ void DrawMenu(float top) {
       Set("gowj_pace_hz", unlocked ? "0" : std::to_string(int(kLimits[i].value)));
       Set("vsync", unlocked ? "false" : "true");
     }
-    Toggle("Anti-aliasing (SMAA)", "gowj_smaa");
-    Toggle("FSR 1 upscaling", "gowj_fsr");
+    ChoiceOf("Upscaler", "gowj_upscaler", kUpscalers, 6, 0);
+    // Only what the upscaler does not already do.
+    if (Get("gowj_upscaler") == "off") {
+      Toggle("Anti-aliasing (SMAA)", "gowj_smaa");
+      Toggle("FSR 1 upscaling", "gowj_fsr");
+    }
     if (const int i = Choice("Sharpness", kSoftness, 5, std::atof(Get("gowj_fsr_sharpness").c_str()), 2); i >= 0) {
       char value[16];
       std::snprintf(value, sizeof(value), "%.2f", kSoftness[i].value);
       Set("gowj_fsr_sharpness", value);
     }
     Toggle("Film grain", "gowj_film_grain");
+    Toggle("HDR", "gowj_hdr");
+    if (Get("gowj_neural") == "true" || HaveNeuralModel()) Toggle("Neural rendering", "gowj_neural");
+    Heading("RESPONSE");
+    ChoiceOf("Low latency", "gowj_low_latency", kLatency, 3, 1);
+    ChoiceOf("Frame warp", "gowj_frame_warp", kWarp, 2, 0);
     Heading("MOUSE");
     char percent[16];
     const double sensitivity = Sensitivity();

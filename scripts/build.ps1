@@ -111,14 +111,15 @@ Copy-Item $src $pkg
 # The launcher reads the shipped defaults; the game writes the same file on its first start.
 New-Item -ItemType Directory -Path "$pkg\config" | Out-Null
 Copy-Item config\gowj.default.toml "$pkg\config"
+# The licences of the libraries below ask for their text to travel with them.
+Copy-Item THIRD_PARTY_NOTICES.txt $pkg
 if (-not $Version -and (Get-Content RELEASE_NOTES.md -TotalCount 1) -match 'v([0-9.]+)') { $Version = $Matches[1] }
 & launcher\shell\publish.ps1 -Out $pkg -Version $Version
 
-# The official upscaler libraries (put into out\gpu by build-gpu.ps1) sit next to the exe, where the
-# game looks for them. Without build-gpu.ps1 there are none and the upscaler
-# options simply do nothing.
-# Upscalers are switched off in this release (kTemporalUpscalers in src/gowj_quality.h), so their libraries are not shipped.
-foreach ($dll in @()) {
+# The vendors' own signed libraries (put into out\gpu by build-gpu.ps1) sit next to the exe, where the game looks
+# for them. Without them the options that need them do nothing.
+foreach ($dll in 'nvngx_dlss.dll', 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll',
+                 'amd_fidelityfx_framegeneration_dx12.dll', 'libxess.dll', 'libxell.dll') {
     $src = Join-Path $root "out\gpu\$dll"
     if (Test-Path $src) { Copy-Item $src $pkg }
 }

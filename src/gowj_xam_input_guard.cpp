@@ -37,6 +37,8 @@
 
 #include "gowj_xam_input_guard.h"
 
+#include "gowj_aim.h"
+#include "gowj_latency.h"
 #include "gowj_platform.h"
 
 #include <atomic>
@@ -48,6 +50,10 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 #include <rex/runtime.h>
+
+#ifdef GOWJ_DEV_TOOLS
+extern "C" void GowjLatencyStick(int x);
+#endif
 
 namespace {
 
@@ -138,6 +144,8 @@ template <size_t I>
 void GuardWrap(PPCContext& ctx, uint8_t* base) {
   const uint32_t tid = GetCurrentThreadId();
   NoteThread(tid);
+  if constexpr (I == 0) rex::glue::LatencyBeforeInput(ctx.r3.u32);
+  const uint32_t user = ctx.r3.u32, state = ctx.r5.u32;
 
   // Pre-lock: counts threads that entered while another was still inside the
   // API, i.e. the population the serialized version no longer overlaps.
@@ -201,6 +209,13 @@ void GuardWrap(PPCContext& ctx, uint8_t* base) {
   } scope{held};
 
   kTargets[I].body(ctx, base);
+  if (I == 0 && user == 0 && state && ctx.r3.u32 == 0) {
+    const auto stick = [&](int at) { return int16_t(base[state + at] << 8 | base[state + at + 1]) / 32768.0; };
+    rex::glue::AimStick(rex::glue::LatencyFrame(), stick(12), stick(14));
+  }
+#ifdef GOWJ_DEV_TOOLS
+  if (I == 0 && user == 0 && state) GowjLatencyStick(int16_t(base[state + 12] << 8 | base[state + 13]));
+#endif
 
   LARGE_INTEGER done;
   QueryPerformanceCounter(&done);

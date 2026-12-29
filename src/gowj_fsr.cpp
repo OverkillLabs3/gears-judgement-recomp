@@ -26,11 +26,18 @@
 // Shaders: gowj/src/fsr/*.hlsl, precompiled to fsr/g_*.h by fxc.
 
 #include "gowj_fsr.h"
+
+#include "gowj_latency.h"
+#ifdef GOWJ_DEV_TOOLS
+struct ID3D12CommandQueue;
+extern "C" void GowjLatencyShown(ID3D12CommandQueue* queue);
+#endif
 #include "gowj_overlay.h"
 
 #include <windows.h>
 #include <d3d12.h>
-#include <dxgi1_4.h>
+#include <mmsystem.h>
+#include <dxgi1_6.h>
 #include <wrl/client.h>
 
 #include <atomic>
@@ -39,6 +46,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -53,6 +61,7 @@
 
 #include "fsr/g_fsr_easu_ps.h"
 #include "fsr/g_fsr_rcas_ps.h"
+#include "fsr/g_hdr_ps.h"
 #include "fsr/g_fsr_vs.h"
 #include "fsr/g_smaa_BilinearPS.h"
 #include "fsr/g_smaa_BlendPS.h"
@@ -66,6 +75,9 @@
 extern "C" void GowjTestInput(char kind, int a, int b);
 extern "C" bool GowjOverlayOpen();
 
+REXCVAR_DEFINE_BOOL(gowj_hdr, false, "gfx", "HDR output when Windows has HDR switched on for the screen");
+REXCVAR_DEFINE_DOUBLE(gowj_hdr_paper_white, 200.0, "gfx", "HDR: brightness of ordinary white and the HUD in nits (80 to 500)");
+REXCVAR_DEFINE_DOUBLE(gowj_hdr_peak, 0.0, "gfx", "HDR: brightest highlights in nits, 0 = what the screen reports");
 REXCVAR_DEFINE_BOOL(gowj_fsr, true, "gfx",
                     "Final-image pipeline (SMAA + FSR 1.0). False = the runtime's own "
                     "bilinear stretch, untouched.");
@@ -80,9 +92,9 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT kFrames = 3;
-constexpr UINT kSrvPerFrame = 16;
-constexpr UINT kRtvPerFrame = 8;
+constexpr UINT kFrames = 6;  // two a picture with HDR
+constexpr UINT kSrvPerFrame = 32;
+constexpr UINT kRtvPerFrame = 16;
 constexpr DXGI_FORMAT kColor = DXGI_FORMAT_R10G10B10A2_UNORM;
 
 std::mutex g_guest_mu;
@@ -103,7 +115,7 @@ struct State {
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12CommandQueue> queue;
   ComPtr<ID3D12RootSignature> root;
-  ComPtr<ID3D12PipelineState> easu, bilinear, rcas, edge, weight, blend;
+  ComPtr<ID3D12PipelineState> easu, bilinear, rcas, edge, weight, blend, hdr;
   DXGI_FORMAT back_format = DXGI_FORMAT_UNKNOWN;
   ComPtr<ID3D12DescriptorHeap> srv_heap, rtv_heap;
   UINT srv_inc = 0, rtv_inc = 0;
@@ -114,7 +126,7 @@ struct State {
   UINT64 fence_value = 0;
   UINT64 frame_fence[kFrames] = {};
   UINT frame = 0;
-  Tex inter, edges, weights, smaa_out, area, search;
+  Tex inter, edges, weights, smaa_out, area, search, plain, before_hdr;
   bool failed = false;
 };
 State g;
@@ -422,7 +434,41 @@ void OwnPass(Frame& fr, ID3D12PipelineState* pso, Tex& t, D3D12_GPU_DESCRIPTOR_H
   g.list->ResourceBarrier(1, &b);
 }
 
+Frame BeginFrame() {
+  Frame fr{g.frame};
+  g.frame = (g.frame + 1) % kFrames;
+  if (g.frame_fence[fr.f] && g.fence->GetCompletedValue() < g.frame_fence[fr.f]) {
+    g.fence->SetEventOnCompletion(g.frame_fence[fr.f], g.fence_event);
+    WaitForSingleObject(g.fence_event, 1000);
+  }
+  g.alloc[fr.f]->Reset();
+  g.list->Reset(g.alloc[fr.f].Get(), nullptr);
+  return fr;
+}
+
+bool EndFrame(const Frame& fr) {
+  if (FAILED(g.list->Close())) {
+    Fail("command list Close", E_FAIL);
+    return false;
+  }
+  ID3D12CommandList* lists[] = {g.list.Get()};
+  g.queue->ExecuteCommandLists(1, lists);
+  g.queue->Signal(g.fence.Get(), ++g.fence_value);
+  g.frame_fence[fr.f] = g.fence_value;
+  return true;
+}
+
+std::atomic<bool> g_made_up{false};  // the game presents to AMD's frame generation swap chain
+bool g_plain_ready = false;          // g.plain goes with the picture about to be presented
+
+template <typename T>
+T PluginFunction(const char* name) {
+  HMODULE m = GetModuleHandleA("rexgpu-xenos.dll");
+  return m ? reinterpret_cast<T>(GetProcAddress(m, name)) : nullptr;
+}
+
 void Apply(IDXGISwapChain* sc) {
+  g_plain_ready = false;
   if (!REXCVAR_GET(gowj_fsr)) return;
   if (GowjOverlayOpen()) return;  // leave the runtime's ImGui visible
   std::lock_guard lock(g_state_mu);
@@ -456,7 +502,8 @@ void Apply(IDXGISwapChain* sc) {
   // A temporal upscaler already resolves edges; SMAA on top would only soften the picture. The plugin
   // reports a running upscaler as "<name> <mode>: render WxH, output WxH"; a failure has no "render".
   const std::string up_status = rex::cvar::GetFlagByName("gowj_upscale_status");
-  const bool smaa = REXCVAR_GET(gowj_smaa) && up_status.find(": render ") == std::string::npos;
+  const bool rebuilt = up_status.find(": render ") != std::string::npos;
+  const bool smaa = REXCVAR_GET(gowj_smaa) && !rebuilt;
   const bool easu = REXCVAR_GET(gowj_fsr_easu) && gw < ow;
   if (!MakeTex(g.inter, ow, oh, kColor, true)) return;
   if (smaa && (!MakeTex(g.edges, gw, gh, DXGI_FORMAT_R8G8_UNORM, true) ||
@@ -465,55 +512,54 @@ void Apply(IDXGISwapChain* sc) {
     return;
   }
 
-  Frame fr{g.frame};
-  g.frame = (g.frame + 1) % kFrames;
-  if (g.frame_fence[fr.f] && g.fence->GetCompletedValue() < g.frame_fence[fr.f]) {
-    g.fence->SetEventOnCompletion(g.frame_fence[fr.f], g.fence_event);
-    WaitForSingleObject(g.fence_event, 1000);
-  }
-  g.alloc[fr.f]->Reset();
-  g.list->Reset(g.alloc[fr.f].Get(), nullptr);
+  Frame fr = BeginFrame();
 
-  // 1. SMAA 1x on the guest output (guest size).
-  ID3D12Resource* src = guest.Get();
-  uint32_t k[16] = {};
-  if (smaa) {
-    const float metrics[4] = {1.0f / gw, 1.0f / gh, float(gw), float(gh)};
-    std::memcpy(k, metrics, sizeof(metrics));
-    OwnPass(fr, g.edge.Get(), g.edges, fr.Table(src), k, true);
-    OwnPass(fr, g.weight.Get(), g.weights,
-            fr.Table(g.edges.res.Get(), g.area.res.Get(), g.search.res.Get()), k, true);
-    OwnPass(fr, g.blend.Get(), g.smaa_out, fr.Table(src, g.weights.res.Get()), k, false);
-    src = g.smaa_out.res.Get();
+  const auto finish = [&](ID3D12Resource* picture, ID3D12Resource* target, D3D12_RESOURCE_STATES rest) {
+    // 1. SMAA 1x on the guest output (guest size).
+    ID3D12Resource* src = picture;
+    uint32_t k[16] = {};
+    if (smaa) {
+      const float metrics[4] = {1.0f / gw, 1.0f / gh, float(gw), float(gh)};
+      std::memcpy(k, metrics, sizeof(metrics));
+      OwnPass(fr, g.edge.Get(), g.edges, fr.Table(src), k, true);
+      OwnPass(fr, g.weight.Get(), g.weights,
+              fr.Table(g.edges.res.Get(), g.area.res.Get(), g.search.res.Get()), k, true);
+      OwnPass(fr, g.blend.Get(), g.smaa_out, fr.Table(src, g.weights.res.Get()), k, false);
+      src = g.smaa_out.res.Get();
+    }
+    // 2. Upscale to the back-buffer size: EASU, or bilinear.
+    std::memset(k, 0, sizeof(k));
+    const D3D12_RESOURCE_DESC sd = src->GetDesc();
+    if (easu) {
+      FsrEasuCon(reinterpret_cast<AU1*>(&k[0]), reinterpret_cast<AU1*>(&k[4]),
+                 reinterpret_cast<AU1*>(&k[8]), reinterpret_cast<AU1*>(&k[12]), AF1(gw), AF1(gh),
+                 AF1(sd.Width), AF1(sd.Height), AF1(ow), AF1(oh));
+      OwnPass(fr, g.easu.Get(), g.inter, fr.Table(src), k, false);
+    } else {
+      OwnPass(fr, g.bilinear.Get(), g.inter, fr.Table(src), k, false);
+    }
+    // 3. RCAS sharpening into the back buffer.
+    std::memset(k, 0, sizeof(k));
+    // A picture rebuilt by an upscaler is sharp already; the player's setting is meant for a stretched one.
+    FsrRcasCon(reinterpret_cast<AU1*>(&k[0]),
+               AF1(static_cast<float>(REXCVAR_GET(gowj_fsr_sharpness) + (rebuilt ? 1.5 : 0.0))));
+    auto b = Transition(target, rest, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    g.list->ResourceBarrier(1, &b);
+    Pass(fr, g.rcas.Get(), target, ow, oh, fr.Table(g.inter.res.Get()), k, false);
+    b = Transition(target, D3D12_RESOURCE_STATE_RENDER_TARGET, rest);
+    g.list->ResourceBarrier(1, &b);
+  };
+  finish(guest.Get(), back.Get(), D3D12_RESOURCE_STATE_PRESENT);
+  // Frame generation tells the HUD from the world by the same picture without it, made in exactly the same way.
+  if (g_made_up.load()) {
+    static const auto plain = PluginFunction<ID3D12Resource* (*)(uint32_t, uint32_t)>("gowj_picture_without_hud");
+    ID3D12Resource* p = plain ? plain(gw, gh) : nullptr;
+    if (p && MakeTex(g.plain, ow, oh, desc.Format, true)) {
+      finish(p, g.plain.res.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      g_plain_ready = true;
+    }
   }
-  // 2. Upscale to the back-buffer size: EASU, or bilinear.
-  std::memset(k, 0, sizeof(k));
-  const D3D12_RESOURCE_DESC sd = src->GetDesc();
-  if (easu) {
-    FsrEasuCon(reinterpret_cast<AU1*>(&k[0]), reinterpret_cast<AU1*>(&k[4]),
-               reinterpret_cast<AU1*>(&k[8]), reinterpret_cast<AU1*>(&k[12]), AF1(gw), AF1(gh),
-               AF1(sd.Width), AF1(sd.Height), AF1(ow), AF1(oh));
-    OwnPass(fr, g.easu.Get(), g.inter, fr.Table(src), k, false);
-  } else {
-    OwnPass(fr, g.bilinear.Get(), g.inter, fr.Table(src), k, false);
-  }
-  // 3. RCAS sharpening into the back buffer.
-  std::memset(k, 0, sizeof(k));
-  FsrRcasCon(reinterpret_cast<AU1*>(&k[0]),
-             AF1(static_cast<float>(REXCVAR_GET(gowj_fsr_sharpness))));
-  auto b = Transition(back.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-  g.list->ResourceBarrier(1, &b);
-  Pass(fr, g.rcas.Get(), back.Get(), ow, oh, fr.Table(g.inter.res.Get()), k, false);
-  b = Transition(back.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-  g.list->ResourceBarrier(1, &b);
-  if (FAILED(g.list->Close())) {
-    Fail("command list Close", E_FAIL);
-    return;
-  }
-  ID3D12CommandList* lists[] = {g.list.Get()};
-  g.queue->ExecuteCommandLists(1, lists);
-  g.queue->Signal(g.fence.Get(), ++g.fence_value);
-  g.frame_fence[fr.f] = g.fence_value;
+  if (!EndFrame(fr)) return;
 
   static std::atomic<uint32_t> last_mode{~0u};
   const uint32_t mode = (smaa ? 1u : 0u) | (easu ? 2u : 0u);
@@ -525,6 +571,71 @@ void Apply(IDXGISwapChain* sc) {
 }
 
 // The overlay and menu go on top of whatever was drawn, with or without the pipeline above.
+// The last step: the back buffer, whatever is in it by now, for a screen in HDR mode.
+void ToHdr(IDXGISwapChain* sc) {
+  static uint32_t tick = 0;
+  static bool on = false;
+  static float peak = 0.0f;
+  std::lock_guard lock(g_state_mu);
+  ComPtr<IDXGISwapChain3> sc3;
+  if (!g.device || g.failed || FAILED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) return;
+  DXGI_SWAP_CHAIN_DESC1 desc{};
+  sc3->GetDesc1(&desc);
+  if (tick++ % 60 == 0) {
+    // Windows' HDR switch, the setting and the window's screen can all change while the game runs.
+    bool now = false;
+    ComPtr<IDXGIOutput> output;
+    ComPtr<IDXGIOutput6> output6;
+    DXGI_OUTPUT_DESC1 screen{};
+    if (REXCVAR_GET(gowj_hdr) && desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM && SUCCEEDED(sc3->GetContainingOutput(&output)) &&
+        SUCCEEDED(output.As(&output6)) && SUCCEEDED(output6->GetDesc1(&screen))) {
+      now = screen.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+      peak = screen.MaxLuminance;
+    }
+    const HRESULT hr = (now || on) ? sc3->SetColorSpace1(now ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) : S_OK;
+    if (now != on) REXLOG_WARN("HDR {} (screen up to {:.0f} nits, 0x{:08X})", now ? "on" : "off", screen.MaxLuminance, uint32_t(hr));
+    on = now && SUCCEEDED(hr);
+  }
+  static const auto want = PluginFunction<void (*)(bool)>("gowj_want_picture_without_hud");
+  if (want) want(on);
+  if (!on) return;
+  if (!g.hdr) g.hdr = Pso(g_fsr_vs, sizeof(g_fsr_vs), g_hdr_ps, sizeof(g_hdr_ps), DXGI_FORMAT_R10G10B10A2_UNORM);
+  ComPtr<ID3D12Resource> back;
+  if (g.failed || FAILED(sc3->GetBuffer(sc3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back))) ||
+      !MakeTex(g.before_hdr, desc.Width, desc.Height, DXGI_FORMAT_R10G10B10A2_UNORM, true)) return;
+  // Without an upscaler the game's picture always has its HUD on it. With one, no picture means a menu or a film.
+  static const auto plain = PluginFunction<ID3D12Resource* (*)(uint32_t, uint32_t)>("gowj_picture_without_hud");
+  ComPtr<ID3D12Resource> world;
+  {
+    std::lock_guard glock(g_guest_mu);
+    if (plain) world = plain(g_guest_w, g_guest_h);
+    if (!world && !GowjOverlayOpen() && rex::cvar::GetFlagByName("gowj_upscaler") == "off") world = g_guest;
+  }
+  const double paper = std::clamp(REXCVAR_GET(gowj_hdr_paper_white), 80.0, 500.0);
+  const double most = REXCVAR_GET(gowj_hdr_peak) > 0.0 ? REXCVAR_GET(gowj_hdr_peak) : (peak > 0.0f ? peak : 1000.0f);
+  uint32_t k[16] = {};
+  const float c[4] = {float(desc.Width), float(desc.Height), float(paper), float(std::clamp(most, paper, 4000.0))};
+  std::memcpy(k, c, sizeof(c));
+  k[4] = world ? 1 : 0;
+  Frame fr = BeginFrame();
+  const auto convert = [&](ID3D12Resource* target, D3D12_RESOURCE_STATES rest) {
+    ID3D12Resource* copy = g.before_hdr.res.Get();
+    D3D12_RESOURCE_BARRIER b[2] = {Transition(target, rest, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                   Transition(copy, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)};
+    g.list->ResourceBarrier(2, b);
+    g.list->CopyResource(copy, target);
+    b[0] = Transition(target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    b[1] = Transition(copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    g.list->ResourceBarrier(2, b);
+    Pass(fr, g.hdr.Get(), target, desc.Width, desc.Height, fr.Table(copy, world.Get()), k, false);
+    b[0] = Transition(target, D3D12_RESOURCE_STATE_RENDER_TARGET, rest);
+    g.list->ResourceBarrier(1, b);
+  };
+  convert(back.Get(), D3D12_RESOURCE_STATE_PRESENT);
+  if (g_plain_ready) convert(g.plain.res.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+  EndFrame(fr);
+}
+
 void DrawOverlay(IDXGISwapChain* sc) {
   ComPtr<ID3D12CommandQueue> queue;
   {
@@ -541,6 +652,36 @@ void DrawOverlay(IDXGISwapChain* sc) {
 void InjectInput() {
   static const std::string file = [] { const char* e = std::getenv("GOWJ_HOME"); return e ? std::string(e) + "\\gowj_key.txt" : std::string(); }();
   static uint32_t tick = 0;
+  // gowj_mouse.txt holds "counts seconds": a mouse that moves that many raw counts a second, at 1000 reports.
+  static const std::string mouse = file.empty() ? file : file.substr(0, file.size() - 7) + "mouse.txt";
+  if (!file.empty() && tick % 10 == 5) {
+    if (std::FILE* f = std::fopen(mouse.c_str(), "r")) {
+      int speed = 0, seconds = 0;
+      if (std::fscanf(f, "%d %d", &speed, &seconds) == 2)
+        std::thread([speed, seconds] {
+          double owed = 0;
+          LARGE_INTEGER q, t0, t;
+          QueryPerformanceFrequency(&q);
+          QueryPerformanceCounter(&t0);
+          double last = 0;
+          timeBeginPeriod(1);
+          for (;;) {
+            Sleep(1);
+            QueryPerformanceCounter(&t);
+            const double now = double(t.QuadPart - t0.QuadPart) / double(q.QuadPart);
+            if (now > seconds) break;
+            owed += speed * (now - last);
+            last = now;
+            const int whole = int(owed);
+            owed -= whole;
+            if (whole) GowjTestInput('r', whole, 0);
+          }
+          timeEndPeriod(1);
+        }).detach();
+      std::fclose(f);
+      DeleteFileA(mouse.c_str());
+    }
+  }
   if (file.empty() || ++tick % 10) return;
   std::FILE* f = std::fopen(file.c_str(), "r");
   if (!f) return;
@@ -555,79 +696,105 @@ void InjectInput() {
 }
 
 // Test rigs run the game on a hidden desktop, where no screen capture reaches. While gowj_shot.txt in
-// GOWJ_HOME holds a number, that many consecutive presented frames are written to GOWJ_HOME\\shots.
+// GOWJ_HOME holds a number, that many consecutive presented frames are kept in memory and then written to
+// GOWJ_HOME\\shots, so the capture does not disturb the order or the pace of the frames.
 void DumpShot(IDXGISwapChain* sc) {
   static const std::string home = [] { const char* e = std::getenv("GOWJ_HOME"); return std::string(e ? e : ""); }();
-  static int left = 0, index = 0;
+  struct Shot {
+    ComPtr<ID3D12Resource> rb;
+    ComPtr<ID3D12CommandAllocator> al;
+    ComPtr<ID3D12GraphicsCommandList> cl;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    uint32_t w = 0, h = 0;
+    DXGI_FORMAT format{};
+  };
+  static std::vector<Shot> shots;
+  static ComPtr<ID3D12Fence> fence;
+  static size_t taken = 0;
+  static int index = 0;
   static uint32_t tick = 0;
   if (home.empty() || !g.queue) return;
-  if (left == 0) {
-    if (++tick % 20) return;
-    const std::string trigger = home + "\\gowj_shot.txt";
-    if (std::FILE* f = std::fopen(trigger.c_str(), "r")) {
-      if (std::fscanf(f, "%d", &left) != 1) left = 0;
-      std::fclose(f);
-      DeleteFileA(trigger.c_str());
-      CreateDirectoryA((home + "\\shots").c_str(), nullptr);
-    }
-    if (left <= 0) { left = 0; return; }
-  }
-  --left;
   ComPtr<IDXGISwapChain3> sc3;
   ComPtr<ID3D12Resource> back;
   if (FAILED(sc->QueryInterface(IID_PPV_ARGS(&sc3))) ||
       FAILED(sc3->GetBuffer(sc3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)))) return;
+  const D3D12_RESOURCE_DESC d = back->GetDesc();
   ComPtr<ID3D12Device> dev;
   back->GetDevice(IID_PPV_ARGS(&dev));
-  const D3D12_RESOURCE_DESC d = back->GetDesc();
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
-  UINT64 total = 0;
-  dev->GetCopyableFootprints(&d, 0, 1, 0, &fp, nullptr, nullptr, &total);
-  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
-  D3D12_RESOURCE_DESC bd{};
-  bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
-  bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-  ComPtr<ID3D12Resource> rb; ComPtr<ID3D12CommandAllocator> al; ComPtr<ID3D12GraphicsCommandList> cl; ComPtr<ID3D12Fence> fence;
-  if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb))) ||
-      FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al))) ||
-      FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al.Get(), nullptr, IID_PPV_ARGS(&cl))) ||
-      FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return;
-  auto b = Transition(back.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  cl->ResourceBarrier(1, &b);
-  D3D12_TEXTURE_COPY_LOCATION to{rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, from{back.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-  to.PlacedFootprint = fp;
-  cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-  b = Transition(back.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
-  cl->ResourceBarrier(1, &b);
-  cl->Close();
-  ID3D12CommandList* lists[] = {cl.Get()};
-  g.queue->ExecuteCommandLists(1, lists);
-  g.queue->Signal(fence.Get(), 1);
-  fence->SetEventOnCompletion(1, nullptr);
-  const uint8_t* px = nullptr;
-  if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&px))))) return;
-  const uint32_t w = uint32_t(d.Width), h = d.Height;
-  std::vector<uint8_t> row(size_t(w) * 4);
-  char name[32];
-  std::snprintf(name, sizeof(name), "\\shots\\s%04d.bmp", index++);
-  if (std::FILE* f = std::fopen((home + name).c_str(), "wb")) {
-    BITMAPFILEHEADER fh{0x4D42, 54 + w * h * 4, 0, 0, 54};
-    BITMAPINFOHEADER ih{40, LONG(w), -LONG(h), 1, 32, BI_RGB};
-    std::fwrite(&fh, 14, 1, f);
-    std::fwrite(&ih, 40, 1, f);
-    for (uint32_t y = 0; y < h; ++y) {
-      std::memcpy(row.data(), px + fp.Offset + size_t(y) * fp.Footprint.RowPitch, row.size());
-      auto* v = reinterpret_cast<uint32_t*>(row.data());
-      for (uint32_t x = 0; x < w; ++x) {
-        const uint32_t p = v[x];
-        if (d.Format == DXGI_FORMAT_R10G10B10A2_UNORM) v[x] = ((p >> 2) & 0xFF) << 16 | ((p >> 12) & 0xFF) << 8 | ((p >> 22) & 0xFF);
-        else if (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) v[x] = (p & 0xFF00FF00) | (p & 0xFF) << 16 | (p >> 16 & 0xFF);
-      }
-      std::fwrite(row.data(), row.size(), 1, f);
+  if (shots.empty()) {
+    if (++tick % 20) return;
+    const std::string trigger = home + "\\gowj_shot.txt";
+    int count = 0;
+    if (std::FILE* f = std::fopen(trigger.c_str(), "r")) {
+      if (std::fscanf(f, "%d", &count) != 1) count = 0;
+      std::fclose(f);
+      DeleteFileA(trigger.c_str());
+      CreateDirectoryA((home + "\\shots").c_str(), nullptr);
     }
-    std::fclose(f);
+    if (count <= 0) return;
+    shots.resize(size_t(std::min(count, 400)));
+    taken = 0;
+    if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) { shots.clear(); return; }
+    for (Shot& s : shots) {
+      UINT64 total = 0;
+      dev->GetCopyableFootprints(&d, 0, 1, 0, &s.fp, nullptr, nullptr, &total);
+      D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
+      D3D12_RESOURCE_DESC bd{};
+      bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+      bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+      s.w = uint32_t(d.Width); s.h = d.Height; s.format = d.Format;
+      if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&s.rb))) ||
+          FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.al))) ||
+          FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s.al.Get(), nullptr, IID_PPV_ARGS(&s.cl)))) {
+        shots.clear();
+        return;
+      }
+    }
+    return;  // the pictures start with the next present: making the buffers took a while
   }
-  rb->Unmap(0, nullptr);
+  if (taken < shots.size()) {
+    Shot& s = shots[taken++];
+    if (s.w != d.Width || s.h != d.Height) { shots.clear(); return; }
+    auto b = Transition(back.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    s.cl->ResourceBarrier(1, &b);
+    D3D12_TEXTURE_COPY_LOCATION to{s.rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, from{back.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    to.PlacedFootprint = s.fp;
+    s.cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    b = Transition(back.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+    s.cl->ResourceBarrier(1, &b);
+    s.cl->Close();
+    ID3D12CommandList* lists[] = {s.cl.Get()};
+    g.queue->ExecuteCommandLists(1, lists);
+    g.queue->Signal(fence.Get(), taken);
+    if (taken < shots.size()) return;
+  }
+  fence->SetEventOnCompletion(taken, nullptr);
+  for (Shot& s : shots) {
+    const uint8_t* px = nullptr;
+    if (FAILED(s.rb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&px))))) continue;
+    std::vector<uint8_t> row(size_t(s.w) * 4);
+    char name[32];
+    std::snprintf(name, sizeof(name), "\\shots\\s%04d.bmp", index++);
+    if (std::FILE* f = std::fopen((home + name).c_str(), "wb")) {
+      BITMAPFILEHEADER fh{0x4D42, 54 + s.w * s.h * 4, 0, 0, 54};
+      BITMAPINFOHEADER ih{40, LONG(s.w), -LONG(s.h), 1, 32, BI_RGB};
+      std::fwrite(&fh, 14, 1, f);
+      std::fwrite(&ih, 40, 1, f);
+      for (uint32_t y = 0; y < s.h; ++y) {
+        std::memcpy(row.data(), px + s.fp.Offset + size_t(y) * s.fp.Footprint.RowPitch, row.size());
+        auto* v = reinterpret_cast<uint32_t*>(row.data());
+        for (uint32_t x = 0; x < s.w; ++x) {
+          const uint32_t p = v[x];
+          if (s.format == DXGI_FORMAT_R10G10B10A2_UNORM) v[x] = ((p >> 2) & 0xFF) << 16 | ((p >> 12) & 0xFF) << 8 | ((p >> 22) & 0xFF);
+          else if (s.format == DXGI_FORMAT_R8G8B8A8_UNORM) v[x] = (p & 0xFF00FF00) | (p & 0xFF) << 16 | (p >> 16 & 0xFF);
+        }
+        std::fwrite(row.data(), row.size(), 1, f);
+      }
+      std::fclose(f);
+    }
+    s.rb->Unmap(0, nullptr);
+  }
+  shots.clear();
 }
 #endif
 
@@ -638,27 +805,83 @@ void NoteHookEntered(const char* which) {
   }
 }
 
-HRESULT STDMETHODCALLTYPE HookPresentChain(IDXGISwapChain* sc, UINT sync, UINT flags) {
-  NoteHookEntered("Present");
-  if (!(flags & DXGI_PRESENT_TEST)) {
-    Apply(sc);
-    DrawOverlay(sc);
+#ifdef GOWJ_DEV_TOOLS
+void CountReal() {
+  static uint32_t n = 0;
+  static LARGE_INTEGER last{};
+  if (++n % 600) return;
+  LARGE_INTEGER t, f;
+  QueryPerformanceCounter(&t);
+  QueryPerformanceFrequency(&f);
+  if (last.QuadPart) REXLOG_WARN("FRAMEGEN shown {:.1f} pictures a second", 600.0 * double(f.QuadPart) / double(t.QuadPart - last.QuadPart));
+  last = t;
+}
+#endif
+
+// Frame generation: the game presents to AMD's swap chain, which presents to the real one. Windows' class was hooked
+// first and stays hooked, so both come here and each has its own original.
+PresentFn g_made_present = nullptr;
+
+
+HRESULT OurPresent(IDXGISwapChain* sc, UINT sync, UINT flags, PresentFn present) {
+  if (flags & DXGI_PRESENT_TEST) return present(sc, sync, flags);
+  Apply(sc);
+  DrawOverlay(sc);
+  ToHdr(sc);
+#ifdef GOWJ_DEV_TOOLS
+  InjectInput();
+  if (!g_made_up.load()) DumpShot(sc);
+#endif
+  rex::glue::LatencyPresent(g.device.Get(), true);
+  if (g_made_up.load()) {
+    static const auto before = PluginFunction<void (*)(IDXGISwapChain*, ID3D12Resource*)>("gowj_framegen_present");
+    if (before) before(sc, g_plain_ready ? g.plain.res.Get() : nullptr);
+  }
+  const HRESULT hr = present(sc, sync, flags);
+  if (g_made_up.load()) {
+    static const auto after = PluginFunction<void (*)()>("gowj_framegen_presented");
+    if (after) after();
   }
 #ifdef GOWJ_DEV_TOOLS
-  if (!(flags & DXGI_PRESENT_TEST)) {
-    InjectInput();
-    DumpShot(sc);
-  }
+  GowjLatencyShown(g.queue.Get());
 #endif
-  return g_present(sc, sync, flags);
+  rex::glue::LatencyPresent(nullptr, false);
+  return hr;
+}
+
+HRESULT STDMETHODCALLTYPE HookMadePresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
+  return OurPresent(sc, sync, flags, g_made_present);
+}
+
+// The real swap chain behind AMD's: nothing to do but, in tests, to look.
+void RealPresent(IDXGISwapChain* sc, UINT flags) {
+#ifdef GOWJ_DEV_TOOLS
+  if (flags & DXGI_PRESENT_TEST) return;
+  DumpShot(sc);
+  CountReal();
+#endif
+}
+
+HRESULT STDMETHODCALLTYPE HookPresentChain(IDXGISwapChain* sc, UINT sync, UINT flags) {
+  NoteHookEntered("Present");
+  if (g_made_up.load()) {
+    RealPresent(sc, flags);
+    return g_present(sc, sync, flags);
+  }
+  return OurPresent(sc, sync, flags, g_present);
 }
 
 HRESULT STDMETHODCALLTYPE HookPresent1Chain(IDXGISwapChain1* sc, UINT sync, UINT flags,
                                             const DXGI_PRESENT_PARAMETERS* params) {
   NoteHookEntered("Present1");
+  if (g_made_up.load()) {
+    RealPresent(sc, flags);
+    return g_present1(sc, sync, flags, params);
+  }
   if (!(flags & DXGI_PRESENT_TEST)) {
     Apply(sc);
     DrawOverlay(sc);
+  ToHdr(sc);
   }
 #ifdef GOWJ_DEV_TOOLS
   if (!(flags & DXGI_PRESENT_TEST)) {
@@ -666,7 +889,11 @@ HRESULT STDMETHODCALLTYPE HookPresent1Chain(IDXGISwapChain1* sc, UINT sync, UINT
     DumpShot(sc);
   }
 #endif
-  return g_present1(sc, sync, flags, params);
+  if (flags & DXGI_PRESENT_TEST) return g_present1(sc, sync, flags, params);
+  rex::glue::LatencyPresent(g.device.Get(), true);
+  const HRESULT hr = g_present1(sc, sync, flags, params);
+  rex::glue::LatencyPresent(nullptr, false);
+  return hr;
 }
 
 bool PatchSlot(void** vtable, size_t index, void* hook, void** orig) {
@@ -683,7 +910,7 @@ bool PatchSlot(void** vtable, size_t index, void* hook, void** orig) {
 // runtime's Present never reached the hook - its swap chain uses another vtable.
 // So the swap chain the runtime actually creates is patched at creation, through
 // hooks on the factory it is created with.
-void PatchSwapChainObject(IUnknown* obj, IUnknown* dev, const char* how) {
+void PatchSwapChainObject(IUnknown* obj, IUnknown* dev, const char* how, bool present_only = false) {
   if (!obj || g_probing.load()) return;
   // For D3D12 the CreateSwapChain* "device" argument IS the command queue the
   // chain presents on - the only reliable place to learn it.
@@ -694,7 +921,13 @@ void PatchSwapChainObject(IUnknown* obj, IUnknown* dev, const char* how) {
   }
   ComPtr<IDXGISwapChain1> sc;
   if (FAILED(obj->QueryInterface(IID_PPV_ARGS(&sc)))) return;
-  void** vtable = *reinterpret_cast<void***>(sc.Get());
+  void** vtable = *reinterpret_cast<void***>(present_only ? obj : sc.Get());
+  if (present_only) {
+    // AMD's Present1 goes on to its Present, so that one is enough.
+    g_made_up.store(PatchSlot(vtable, 8, reinterpret_cast<void*>(&HookMadePresent), reinterpret_cast<void**>(&g_made_present)));
+    REXLOG_INFO("FSR attached to the frame generation swap chain ({})", g_made_up.load());
+    return;
+  }
   const bool a = PatchSlot(vtable, 8, reinterpret_cast<void*>(&HookPresentChain),
                            reinterpret_cast<void**>(&g_present));
   const bool b = PatchSlot(vtable, 22, reinterpret_cast<void*>(&HookPresent1Chain),
@@ -726,8 +959,27 @@ HRESULT STDMETHODCALLTYPE HookCreateForHwnd(IDXGIFactory2* f, IUnknown* dev, HWN
                                             const DXGI_SWAP_CHAIN_DESC1* d,
                                             const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs,
                                             IDXGIOutput* o, IDXGISwapChain1** out) {
-  const HRESULT hr = g_create_hwnd(f, dev, w, d, fs, o, out);
-  if (SUCCEEDED(hr) && out) PatchSwapChainObject(*out, dev, "CreateSwapChainForHwnd");
+  // Frame generation brings its own swap chain, which comes back here for the real one.
+  static thread_local bool inside = false;
+  if (inside) {
+    return g_create_hwnd(f, dev, w, d, fs, o, out);
+  }
+  HRESULT hr = E_FAIL;
+  bool made_up = false;
+  if (dev && d && out && !g_probing.load()) {
+    using Create = bool (*)(IDXGIFactory2*, ID3D12CommandQueue*, HWND, const DXGI_SWAP_CHAIN_DESC1*, IDXGISwapChain1**);
+    ComPtr<ID3D12CommandQueue> queue;
+    HMODULE m = GetModuleHandleA("rexgpu-xenos.dll");
+    const auto create = m ? reinterpret_cast<Create>(GetProcAddress(m, "gowj_framegen_create")) : nullptr;
+    if (create && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&queue)))) {
+      inside = true;
+      made_up = create(f, queue.Get(), w, d, out);
+      if (made_up) hr = S_OK;
+      inside = false;
+    }
+  }
+  if (FAILED(hr)) hr = g_create_hwnd(f, dev, w, d, fs, o, out);
+  if (SUCCEEDED(hr) && out) PatchSwapChainObject(*out, dev, "CreateSwapChainForHwnd", made_up);
   return hr;
 }
 HRESULT STDMETHODCALLTYPE HookCreateForComposition(IDXGIFactory2* f, IUnknown* dev,
@@ -797,6 +1049,13 @@ bool PatchImport(HMODULE module, const char* name, void* hook) {
 }
 
 }  // namespace
+
+// The graphics thread has finished a picture and sent off its commands.
+extern "C" void GowjFrameGenReady() {
+  if (!g_made_up.load()) return;
+  static const auto ready = PluginFunction<void (*)()>("gowj_framegen_ready");
+  if (ready) ready();
+}
 
 extern "C" void GowjFsrNoteGuestOutput(ID3D12Resource* resource, uint32_t width,
                                        uint32_t height) {

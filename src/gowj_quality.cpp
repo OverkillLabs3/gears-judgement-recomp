@@ -220,8 +220,7 @@ bool g_managed = false;
 
 }  // namespace
 
-QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::path& config_path,
-                              uint32_t monitor_width) {
+QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::path& config_path) {
   QualityPlan q;
   int idx = -1;
   try {
@@ -307,77 +306,14 @@ QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::pa
   q.scale = t.scale;
   q.smaa = t.smaa;
   {
-    // A temporal upscaler renders the scene below the output size and reconstructs the rest, so
-    // the target (internal resolution scale) follows the display: 1 -> 720p, 2 -> 1440p, 3 -> 4K.
+    // The upscaler starts from the size the game draws at and always goes to the screen's, so there is nothing to
+    // choose here. "auto" leaves it off on integrated and small graphics cards, which have no time to spare for it,
+    // and when the game already draws as many lines as the screen has: then it would only cost speed.
     std::string up = config_path.empty() ? std::string() : Lower(ConfigValue(config_path, "gowj_upscaler"));
-    if (kTemporalUpscalers && !up.empty() && up != "off") {
-      q.upscaler = true;
-      q.smaa = false;  // the upscaler already resolves aliasing
-      // The whole game frame is drawn at the render size and the upscaler scales the finished frame
-      // to the screen, so a smaller render size is what makes it faster. Only sizes the game draws
-      // cleanly are used: 1440p is its 2x resolution scale, 1080p and 720p are native guest sizes
-      // (3x was measured to be slow and to put blue speckle over the picture).
-      int mode = -1;
-      if (!config_path.empty()) {
-        const std::string m = ConfigValue(config_path, "gowj_upscale_quality");
-        if (!m.empty()) mode = std::atoi(m.c_str());
-      }
-      if (mode < 0) mode = tier == 0 ? 3 : tier == 1 ? 0 : 2;  // Auto: Low / Medium / High
-      if (mode != 0 && mode != 3) mode = 2;                     // anything else is Quality
-      q.upscale_mode = mode;
-      // The render size follows the screen, so every screen gets the same quality / performance /
-      // ultra performance ratios: two thirds, one half and one third of the output height. On a 4K
-      // panel that is exactly 1440p (the game's 2x scale), 1080p and 720p; on a 1440p panel it is
-      // 960p, 720p and 480p; on a 1080p panel 720p, 540p and 360p.
-      const double ratio = mode == 2 ? 2.0 / 3.0 : mode == 0 ? 0.5 : 1.0 / 3.0;
-      const uint32_t out_h = monitor_height ? monitor_height : 1080;
-      const uint32_t out_w = monitor_width ? monitor_width : (out_h * 16 + 8) / 9;
-      const double aspect = double(out_w) / double(out_h);
-      uint32_t rh = uint32_t(out_h * ratio + 0.5);
-      // The game cannot draw below its native 720p (below that its own surface-size check stops it:
-      // measured, a 960x540 target aborts), and above ~2.1 million pixels the EDRAM tiling breaks, so
-      // the height is clamped to what is proven: 720 .. 1080 for 16:9, less for very wide screens.
-      // Measured on screenshots: guest render targets over about 1.3 million pixels (1712x960, 1920x1080,
-      // 2560x720, 2736x768) come out corrupted (garbage bands, black lower half). The sizes that render
-      // correctly are the native 1280x720, wider 720-high targets up to 1792 wide, and the 2x scale
-      // (1440p). So the render height is either 720 or, on a 16:9-ish screen asking for 1440p, 1440.
-      if (!(rh >= 1400 && rh <= 1460 && aspect < 1.9)) rh = 720;
-      rh = std::min<uint32_t>(rh, 1460);
-      // An upscaler needs a real size difference to be worth it: on a screen barely larger than 720p
-      // the game is drawn natively (SMAA and the final-image pass) instead.
-      if (out_h < uint32_t(rh * 1.2)) {
-        q.upscaler = false;
-        q.smaa = t.smaa;
-        q.reason += "; screen too small for upscaling (output " + std::to_string(out_h) + "p vs render " +
-                    std::to_string(rh) + "p) -> native";
-      } else {
-        // Sizes the game already draws are used as they are: 720p is its own native size and 1440p
-        // is its proven 2x scale. Anything else is a guest render target override.
-        q.scale = 1;
-        q.render_w = q.render_h = 0;
-        if (rh >= 1400 && rh <= 1460 && aspect < 1.9) {
-          q.scale = 2;
-        }
-        // No other guest render size is used: every override measured so far (1712x720 included) shows
-        // corrupted bands. Wider screens get the native 16:9 picture with side bars.
-      }
-      q.render_final_h = rh;
-      // Measured on screen captures while walking: DLSS flickers the textures when it has to upscale by
-      // more than about 2.5x (720p to 4K: sharpness swings in 6% of frames at 8% or more, against 0.2% at
-      // 2x and nothing at 1.5x), while FSR 3.1 at the same ratio is steady and a little faster. Those
-      // sizes use FSR 3.1 for the session instead; DLSS stays for every other ratio.
-      if ((up == "dlss" || up == "auto") && rh && double(out_h) / double(rh) > 2.5) {
-        q.upscaler_override = "fsr3";
-        q.reason += "; DLSS would upscale " + std::to_string(rh) + "p to " + std::to_string(out_h) +
-                    "p (more than 2.5x) and flickers, so FSR 3.1 is used";
-      }
-    }
-  }
-  {
-    // Never rasterize more than 1440p worth of pixels: above that the EDRAM scaling breaks and puts blue
-    // speckle over the picture (measured at a 3840x2160 render target).
-    const double gw = q.render_w ? q.render_w : 1280.0, gh = q.render_h ? q.render_h : 720.0;
-    if (q.scale > 1 && gw * gh * q.scale * q.scale > 3.8e6) q.scale = 1;
+    // Not a choice but the default of older versions, turned into "auto" right after this (gowj_app.h).
+    if (!config_path.empty() && !ConfigValue(config_path, "gowj_upscale_quality").empty()) up = "auto";
+    const int drawn = config_path.empty() ? 0 : 720 * std::atoi(ConfigValue(config_path, "draw_resolution_scale_x").c_str());
+    if ((base == 0 || drawn >= int(monitor_height)) && (up.empty() || up == "auto")) q.upscaler_override = "off";
   }
   q.fsr = true;
   q.aniso = t.aniso;
@@ -395,11 +331,10 @@ QualityPlan ChooseQualityPlan(uint32_t monitor_height, const std::filesystem::pa
   q.summary = fmt::format(
       "QUALITY gpu='{}' vendor={:04X} vram={}MB budget={}MB uma={} rov={} cores={} monitor_h={} "
       "-> tier={} ({}) scale={} smaa={} aniso={} msaa2x={} tex={}/{}/{}MB pso_threads={} rov_path={} "
-      "native={} upscaler={} mode={} guest_render={}x{} [{}: {}]",
+      "native={} [{}: {}]",
       q.gpu_name, q.vendor, q.vram_mb, q.budget_mb, q.uma, q.rov_supported, q.cores,
       monitor_height, q.tier, q.tier_name, q.scale, q.smaa, q.aniso, q.msaa2x, q.tex_soft_mb,
-      q.tex_hard_mb, q.tex_rt_mb, q.pso_threads, q.rov, q.native, q.upscaler, q.upscale_mode, q.render_w,
-      q.render_h, q.source, q.reason);
+      q.tex_hard_mb, q.tex_rt_mb, q.pso_threads, q.rov, q.native, q.source, q.reason);
   return q;
 }
 

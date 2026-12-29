@@ -1,0 +1,335 @@
+diff --git a/include/rex/graphics/d3d12/command_processor.h b/include/rex/graphics/d3d12/command_processor.h
+index 9ee6795..d6bee49 100644
+--- a/include/rex/graphics/d3d12/command_processor.h
++++ b/include/rex/graphics/d3d12/command_processor.h
+@@ -763,6 +763,8 @@ class D3D12CommandProcessor : public CommandProcessor {
+   FloatConstantCache uploaded_float_constants_vertex_;
+   FloatConstantCache uploaded_float_constants_pixel_;
+   uint8_t float_constant_scratch_[4096];
++  bool gowj_grain_draw_ = false;   // the current draw is the final pass and its film grain is left out
++  bool gowj_jitter_draw_ = false;  // the vertex constants of the current draw carry the temporal jitter
+ 
+   // Whether the latest shared memory and EDRAM buffer binding contains the
+   // shared memory UAV rather than the SRV.
+diff --git a/include/rex/graphics/d3d12/texture_cache.h b/include/rex/graphics/d3d12/texture_cache.h
+index 8108d49..8354845 100644
+--- a/include/rex/graphics/d3d12/texture_cache.h
++++ b/include/rex/graphics/d3d12/texture_cache.h
+@@ -61,6 +61,7 @@ class D3D12TextureCache final : public TextureCache {
+       uint32_t mip_base_map : 1;            // 22
+       // Maximum mip level is in the texture resource itself, but mip_base_map
+       // can be used to limit fetching to mip_min_level.
++      uint32_t sharper_mips : 4;            // 26, quarters of a level, for an upscaler
+     };
+ 
+     SamplerParameters() : value(0) { static_assert_size(*this, sizeof(value)); }
+@@ -248,7 +249,9 @@ class D3D12TextureCache final : public TextureCache {
+   ID3D12Resource* RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc_out,
+                                      xenos::TextureFormat& format_out,
+                                      uint32_t* width_unscaled_out = nullptr,
+-                                     uint32_t* height_unscaled_out = nullptr);
++                                     uint32_t* height_unscaled_out = nullptr,
++                                     uint32_t other_address = 0,  // instead of the front buffer,
++                                     uint32_t other_endian = 0);  // stored in this byte order
+ 
+  protected:
+   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
+diff --git a/include/rex/ui/d3d12/d3d12_presenter.h b/include/rex/ui/d3d12/d3d12_presenter.h
+index 83d09f7..00ee077 100644
+--- a/include/rex/ui/d3d12/d3d12_presenter.h
++++ b/include/rex/ui/d3d12/d3d12_presenter.h
+@@ -52,7 +52,7 @@ class D3D12Presenter final : public Presenter {
+   static constexpr DXGI_FORMAT kGuestOutputIntermediateFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
+ 
+   // The format used internally by Windows composition.
+-  static constexpr DXGI_FORMAT kSwapChainFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
++  static constexpr DXGI_FORMAT kSwapChainFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
+ 
+   // The callback must use the main direct queue of the provider.
+   class D3D12GuestOutputRefreshContext final : public GuestOutputRefreshContext {
+diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
+index 32999ff..333751d 100644
+--- a/src/graphics/CMakeLists.txt
++++ b/src/graphics/CMakeLists.txt
+@@ -85,6 +85,11 @@ if(REXGLUE_USE_D3D12)
+         d3d12/gowj_temporal.cpp
+         d3d12/gowj_dlss.cpp
+         d3d12/gowj_upscale.cpp
++        d3d12/gowj_motion.cpp
++        d3d12/gowj_warp.cpp
++        d3d12/gowj_framegen.cpp
++        d3d12/gowj_neural.cpp
++        d3d12/gowj_xess.cpp
+         d3d12/gowj_fsr.cpp
+     )
+ endif()
+@@ -152,13 +157,23 @@ endif()
+ set(GOWJ_FFX_SDK "${REXGLUE_ROOT}/../ffx-sdk/Kits/FidelityFX" CACHE PATH "AMD FidelityFX SDK Kits/FidelityFX folder")
+ if(WIN32 AND EXISTS "${GOWJ_FFX_SDK}/api/include/ffx_api.h")
+     target_include_directories(rexgpu-xenos PRIVATE "${GOWJ_FFX_SDK}/api/include"
+-                               "${GOWJ_FFX_SDK}/upscalers/include")
++                               "${GOWJ_FFX_SDK}/upscalers/include" "${GOWJ_FFX_SDK}/framegeneration/include")
+     target_compile_definitions(rexgpu-xenos PRIVATE GOWJ_HAS_FFX=1)
+     message(STATUS "FSR (FidelityFX API) support: ON (${GOWJ_FFX_SDK})")
+ else()
+     message(STATUS "FSR (FidelityFX API) support: OFF")
+ endif()
+ 
++# Optional Intel XeSS support: public API headers only (loaded at run time).
++set(GOWJ_XESS_SDK "${REXGLUE_ROOT}/../xess-sdk" CACHE PATH "Intel XeSS SDK folder")
++if(WIN32 AND EXISTS "${GOWJ_XESS_SDK}/inc/xess/xess_d3d12.h")
++    target_include_directories(rexgpu-xenos PRIVATE "${GOWJ_XESS_SDK}/inc")
++    target_compile_definitions(rexgpu-xenos PRIVATE GOWJ_HAS_XESS=1)
++    message(STATUS "XeSS support: ON (${GOWJ_XESS_SDK})")
++else()
++    message(STATUS "XeSS support: OFF")
++endif()
++
+ # Optional NVIDIA DLSS (NGX) support: headers and import library come from the public NVIDIA/DLSS
+ # repository checked out next to this tree. Nothing from NVIDIA ends up in the source tree.
+ set(GOWJ_DLSS_SDK "${REXGLUE_ROOT}/../dlss-sdk" CACHE PATH "NVIDIA DLSS SDK folder")
+diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
+index 7bef20d..fa24f61 100644
+--- a/src/graphics/d3d12/command_processor.cpp
++++ b/src/graphics/d3d12/command_processor.cpp
+@@ -20,6 +20,7 @@
+ #include <rex/dbg.h>
+ #include <rex/perf/counter.h>
+ #include <rex/graphics/d3d12/command_processor.h>
++#include <rex/graphics/d3d12/gowj_motion.h>
+ #include <rex/graphics/d3d12/gowj_temporal.h>
+ #include <rex/graphics/d3d12/gowj_trace.h>
+ #include <cstdlib>
+@@ -360,7 +361,7 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
+   desc.pParameters = parameters;
+   desc.NumStaticSamplers = 0;
+   desc.pStaticSamplers = nullptr;
+-  desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
++  desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_STREAM_OUTPUT;  // gowj_motion
+ 
+   // Base parameters.
+ 
+@@ -1049,7 +1050,7 @@ bool D3D12CommandProcessor::SetupContext() {
+     root_signature_bindless_desc.pParameters = root_parameters_bindless;
+     root_signature_bindless_desc.NumStaticSamplers = 0;
+     root_signature_bindless_desc.pStaticSamplers = nullptr;
+-    root_signature_bindless_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
++    root_signature_bindless_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_STREAM_OUTPUT;  // gowj_motion
+     // Fetch constants.
+     {
+       auto& parameter = root_parameters_bindless[kRootParameter_Bindless_FetchConstants];
+@@ -2072,13 +2073,29 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
+ 
+   // DLSS / FSR: the finished guest frame is upscaled to the screen size and shown instead of it.
+   {
++    // The game keeps a copy of the picture from just before its HUD: only that one is upscaled.
++    ID3D12Resource* without_hud = nullptr;
++    const uint32_t post = gowj::State().ended_post_dst;
++    if (post && post != frontbuffer_ptr && gowj::UpscaleEnabled()) {
++      D3D12_SHADER_RESOURCE_VIEW_DESC desc;
++      xenos::TextureFormat format;
++      uint32_t w = 0, h = 0;
++      without_hud = texture_cache_->RequestSwapTexture(desc, format, &w, &h, post, gowj::State().ended_post_endian);
++      if (without_hud) {
++        const D3D12_RESOURCE_DESC a = without_hud->GetDesc(), b = swap_texture_resource->GetDesc();
++        if (a.Width != b.Width || a.Height != b.Height || a.Format != b.Format) without_hud = nullptr;
++      }
++    }
+     gowj::FinalImage upscaled;
+-    if (gowj::UpscaleFinal(*this, swap_texture_resource, guest_output_width, guest_output_height,
+-                           upscaled)) {
++    if (gowj::UpscaleFinal(*this, swap_texture_resource, without_hud, swap_texture_srv_desc.Shader4ComponentMapping,
++                           guest_output_width, guest_output_height, upscaled)) {
+       swap_texture_resource = upscaled.resource;
+       swap_texture_srv_desc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
++      swap_texture_srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+       guest_output_width = upscaled.w;
+       guest_output_height = upscaled.h;
++    } else {
++      gowj::MotionDiscard(*this);
+     }
+   }
+ 
+@@ -2668,27 +2685,27 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+   // Update viewport, scissor, blend factor and stencil reference.
+   UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control);
+ 
+-  // Temporal jitter: shifts the NDC offset of world-geometry draws in the scene surface only
+-  // (the fixed-function viewport is unchanged).
+-  draw_util::ViewportInfo ndc_viewport_info = viewport_info;
+-  if (gowj::ShouldJitter(vertex_shader->constant_register_map().float_bitmap[0],
+-                         regs.Get<reg::RB_SURFACE_INFO>().surface_pitch,
+-                         uint32_t(regs.Get<reg::RB_COLOR_INFO>().color_format))) {
+-    const uint32_t host_w = gowj::State().guest_w * draw_resolution_scale_x;
+-    const uint32_t host_h = gowj::State().guest_h * draw_resolution_scale_y;
+-    float j[2];
+-    gowj::JitterNdc(host_w, host_h, j);
+-    float fx, fy;
+-    uint32_t rw, rh;
+-    if (gowj::RenderScale(host_w, host_h, &fx, &fy, &rw, &rh)) {
+-      // Rasterise into the top-left (fx*W, fy*H) region; the upscaler reconstructs the rest.
+-      ndc_viewport_info.ndc_scale[0] *= fx;
+-      ndc_viewport_info.ndc_scale[1] *= fy;
+-      ndc_viewport_info.ndc_offset[0] = ndc_viewport_info.ndc_offset[0] * fx + (fx - 1.0f);
+-      ndc_viewport_info.ndc_offset[1] = ndc_viewport_info.ndc_offset[1] * fy + (1.0f - fy);
+-    }
+-    ndc_viewport_info.ndc_offset[0] += j[0];
+-    ndc_viewport_info.ndc_offset[1] += j[1];
++  // Temporal jitter: world geometry gets it in the ViewProjection matrix it is uploaded with (UpdateBindings),
++  // so the screen positions the shaders compute themselves (soft particles, projected shadows) move with it.
++  {
++    const bool jitter = gowj::ShouldJitter(
++        vertex_shader->constant_register_map().float_bitmap[0],
++        regs.Get<reg::RB_SURFACE_INFO>().surface_pitch,
++        reinterpret_cast<const float*>(&regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X]));
++    gowj::State().draw_jittered = jitter;
++    if (jitter != gowj_jitter_draw_) {
++      gowj_jitter_draw_ = jitter;
++      cbuffer_binding_float_vertex_.up_to_date = false;
++    }
++    // Film grain changes with every frame, which an upscaler can only smear: it is taken out of the game's
++    // final pass here and added again to the upscaled picture.
++    const bool grain = pixel_shader && index_count == 6 &&
++                       gowj::IsGrainPass(regs, pixel_shader->constant_register_map().float_bitmap[0],
++                                         pixel_shader->GetUsedTextureMaskAfterTranslation());
++    if (grain != gowj_grain_draw_) {
++      gowj_grain_draw_ = grain;
++      cbuffer_binding_float_pixel_.up_to_date = false;
++    }
+   }
+ 
+   // Update system constants before uploading them.
+@@ -2696,7 +2713,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+   UpdateSystemConstantValues(memexport_used, primitive_polygonal,
+                              primitive_processing_result.line_loop_closing_index,
+                              primitive_processing_result.host_shader_index_endian,
+-                             ndc_viewport_info, used_texture_mask, normalized_depth_control,
++                             viewport_info, used_texture_mask, normalized_depth_control,
+                              normalized_color_mask);
+ 
+   // Update constant buffers, descriptors and root parameters.
+@@ -2932,6 +2949,41 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     }
+   }
+ 
++  // The upscaler needs the motion of what moves by itself: remember the constants of the opaque scene draws.
++  if (gowj_jitter_draw_ && pixel_shader && !memexport_used &&
++      primitive_topology == D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST &&
++      primitive_processing_result.host_vertex_shader_type == Shader::HostVertexShaderType::kVertex &&
++      regs.Get<reg::RB_COLOR_INFO>().color_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT) {
++    gowj::MotionDraw motion;
++    motion.vs_binary = vertex_shader_translation->translated_binary().data();
++    motion.vs_binary_size = vertex_shader_translation->translated_binary().size();
++    motion.vs_hash = vertex_shader->ucode_data_hash();
++    motion.float_bitmap = vertex_shader->constant_register_map().float_bitmap;
++    motion.root_signature = root_signature;
++    motion.pipeline = pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle);
++    motion.constants_parameter = bindless_resources_used_ ? uint32_t(kRootParameter_Bindless_FloatConstantsVertex)
++                                                          : uint32_t(kRootParameter_Bindful_FloatConstantsVertex);
++    motion.constants = cbuffer_binding_float_vertex_.address;
++    motion.vertex_count = primitive_processing_result.host_draw_vertex_count;
++    motion.indexed = primitive_processing_result.index_buffer_type != PrimitiveProcessor::ProcessedIndexBufferType::kNone;
++    motion.geometry = primitive_processing_result.guest_index_base;
++    for (uint32_t i = 0; i < rex::countof(constant_map_vertex.vertex_fetch_bitmap); ++i) {
++      if (const uint32_t bits = constant_map_vertex.vertex_fetch_bitmap[i]) {
++        uint32_t first;
++        rex::bit_scan_forward(bits, &first);
++        motion.geometry ^= uint64_t(uint32_t(regs.GetVertexFetch(i * 32 + first).address)) << 24;
++        break;
++      }
++    }
++    motion.viewport[0] = viewport_info.xy_offset[0];
++    motion.viewport[1] = viewport_info.xy_offset[1];
++    motion.viewport[2] = viewport_info.xy_extent[0];
++    motion.viewport[3] = viewport_info.xy_extent[1];
++    if (gowj::MotionNoteDraw(*this, regs, motion)) {
++      current_guest_pipeline_ = nullptr;  // replaying the callback forgets it: the next draw binds its own again
++    }
++  }
++
+   if (memexport_used) {
+     // Make sure this memexporting draw is ordered with other work using shared
+     // memory as a UAV.
+@@ -4502,6 +4554,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+           scratch += 4 * sizeof(float);
+         }
+       }
++      if (gowj_jitter_draw_) {
++        gowj::JitterMatrix(reinterpret_cast<float*>(float_constant_scratch_));  // c0..c3 come first
++      }
+       auto& cache = uploaded_float_constants_vertex_;
+       float_vertex_cached = cache.frame == frame_current_ && cache.size == float_vertex_size &&
+                             std::memcmp(cache.bytes, float_constant_scratch_, float_vertex_size) == 0;
+@@ -4565,6 +4620,11 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+           scratch += 4 * sizeof(float);
+         }
+       }
++      if (gowj_grain_draw_) {
++        // c3.w, the strength of the grain; the constants are packed in the order of the bitmap.
++        const uint32_t at = uint32_t(__popcnt64(float_constant_map_pixel.float_bitmap[0] & 7));
++        reinterpret_cast<float*>(float_constant_scratch_)[at * 4 + 3] = 0.0f;
++      }
+       auto& cache = uploaded_float_constants_pixel_;
+       float_pixel_cached = cache.frame == frame_current_ && cache.size == float_pixel_size &&
+                            std::memcmp(cache.bytes, float_constant_scratch_, float_pixel_size) == 0;
+diff --git a/src/graphics/d3d12/render_target_cache.cpp b/src/graphics/d3d12/render_target_cache.cpp
+index c1fe2ab..15ec724 100644
+--- a/src/graphics/d3d12/render_target_cache.cpp
++++ b/src/graphics/d3d12/render_target_cache.cpp
+@@ -1381,7 +1381,8 @@ bool D3D12RenderTargetCache::ResolveImpl(const memory::Memory& memory,
+     gowj::State().scale_y = resolve_info.coordinate_info.draw_resolution_scale_y;
+     gowj::NoteResolve(resolve_info.IsCopyingDepth(), resolve_info.copy_dest_base,
+                       resolve_info.coordinate_info.width_div_8 * 8, resolve_info.height_div_8 * 8,
+-                      uint32_t(resolve_info.copy_dest_info.copy_dest_format));
++                      uint32_t(resolve_info.copy_dest_info.copy_dest_format),
++                      uint32_t(resolve_info.copy_dest_info.copy_dest_endian) & 3);
+   }
+ 
+   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
+diff --git a/src/graphics/d3d12/texture_cache.cpp b/src/graphics/d3d12/texture_cache.cpp
+index 9f694e7..dc5efeb 100644
+--- a/src/graphics/d3d12/texture_cache.cpp
++++ b/src/graphics/d3d12/texture_cache.cpp
+@@ -21,6 +21,7 @@
+ #include <rex/dbg.h>
+ #include <rex/graphics/d3d12/command_processor.h>
+ #include <rex/graphics/d3d12/shared_memory.h>
++#include <rex/graphics/d3d12/gowj_temporal.h>
+ #include <rex/graphics/d3d12/texture_cache.h>
+ #include <rex/graphics/flags.h>
+ #include <rex/graphics/pipeline/texture/info.h>
+@@ -1119,6 +1120,8 @@ D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
+     parameters.mip_linear = mip_filter == xenos::TextureFilter::kLinear;
+   }
+   parameters.mip_base_map = mip_base_map;
++  // A picture that is upscaled needs the texture detail of its final size.
++  if (!mip_base_map && gowj::State().draw_jittered) parameters.sharper_mips = gowj::State().sharper_mips;
+ 
+   return parameters;
+ }
+@@ -1159,7 +1162,7 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
+   desc.AddressV = kAddressModeMap[uint32_t(parameters.clamp_y)];
+   desc.AddressW = kAddressModeMap[uint32_t(parameters.clamp_z)];
+   // LOD biasing is performed in shaders.
+-  desc.MipLODBias = 0.0f;
++  desc.MipLODBias = -0.25f * float(parameters.sharper_mips);
+   desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+   switch (parameters.border_color) {
+     case xenos::BorderColor::k_ABGR_White:
+@@ -1769,9 +1772,15 @@ void D3D12TextureCache::CreateCurrentScaledResolveRangeUintPow2UAV(
+ ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc_out,
+                                                       xenos::TextureFormat& format_out,
+                                                       uint32_t* width_unscaled_out,
+-                                                      uint32_t* height_unscaled_out) {
++                                                      uint32_t* height_unscaled_out,
++                                                      uint32_t other_address,
++                                                      uint32_t other_endian) {
+   const auto& regs = register_file();
+   xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(0);
++  if (other_address) {
++    fetch.base_address = other_address >> 12;
++    fetch.endianness = xenos::Endian(other_endian);
++  }
+   TextureKey key;
+   BindingInfoFromFetchConstant(fetch, key, nullptr);
+   if (!key.is_valid || key.base_page == 0 || key.dimension != xenos::DataDimension::k2DOrStacked) {

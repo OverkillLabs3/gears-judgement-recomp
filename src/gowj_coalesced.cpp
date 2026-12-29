@@ -219,10 +219,12 @@ const char* const kCamera = "GearCamera.ini";
 const char* const kPawn = "GearPawn.ini";
 
 void AddLowEnd(std::vector<Edit>* e) {
+  // Not in the list on purpose: the dynamic lights cost nothing measurable, and without DepthOfField the
+  // engine skips its whole final pass, colour grading included, which takes the mood out of every scene.
   static const char* const kOff[] = {
-      "StaticDecals", "DynamicDecals", "UnbatchedDecals", "DynamicLights", "DynamicShadows",
-      "LightEnvironmentShadows", "CompositeDynamicLights", "SHSecondaryLighting", "MotionBlur",
-      "MotionBlurPause", "DepthOfField", "AmbientOcclusion", "Bloom", "bAllowLightShafts",
+      "StaticDecals", "DynamicDecals", "UnbatchedDecals", "DynamicShadows",
+      "LightEnvironmentShadows", "MotionBlur",
+      "MotionBlurPause", "AmbientOcclusion", "Bloom", "bAllowLightShafts",
       "Distortion", "FilteredDistortion", "SpeedTreeLeaves", "SpeedTreeFronds", "LensFlares",
       "FogVolumes", "FloatingPointRenderTargets", "AllowRadialBlur", "AllowSubsurfaceScattering",
       "AllowImageReflections", "AllowImageReflectionShadowing", "bAllowSeparateTranslucency",

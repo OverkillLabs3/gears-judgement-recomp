@@ -9,6 +9,11 @@ controls it. Settings can be changed in the launcher, some of them in game with 
 - [In-game menu (Insert)](#in-game-menu-insert)
 - [Keyboard and mouse](#keyboard-and-mouse)
 - [Image quality: SMAA and FSR](#image-quality-smaa-and-fsr)
+- [Upscalers: DLSS, FSR, XeSS](#upscalers-dlss-fsr-xess)
+- [Frame generation](#frame-generation)
+- [Low latency and frame warp](#low-latency-and-frame-warp)
+- [HDR](#hdr)
+- [Neural rendering (experimental)](#neural-rendering-experimental)
 - [Automatic quality](#automatic-quality)
 - [Shader and pipeline cache](#shader-and-pipeline-cache)
 - [Cleaner picture](#cleaner-picture)
@@ -69,8 +74,8 @@ the engine's own 62 fps cap then stays).
 
 ## In-game menu (Insert)
 
-**Insert** opens a menu with the settings that work without a restart: frame limit, SMAA, FSR, sharpness, film grain,
-mouse sensitivity, inverted look, mute and the overlay at start. Use the mouse, or the arrow keys and Enter. **Insert** or
+**Insert** opens a menu with the settings that work without a restart: frame limit, upscaler, sharpness, film grain, HDR,
+low latency, frame warp, mouse sensitivity, inverted look, mute and the overlay at start. Use the mouse, or the arrow keys and Enter. **Insert** or
 **Escape** closes it. The game gets no keyboard or mouse input while it is open. SMAA and FSR stay on behind it, so a
 change shows at once. It is saved to `config/gowj.toml`.
 
@@ -180,12 +185,75 @@ card then improves that image before it reaches your screen:
 All three can be switched off separately (`gowj_smaa`, `gowj_fsr_easu`, `gowj_fsr`). The pass costs about
 a millisecond or less on a desktop card. It stays on behind the in-game menu, and is skipped while the F4 list or the console is open.
 
-## Upscalers: DLSS and FSR (not in this release)
+This path is used when the upscaler below is off, and in menus. With an upscaler running SMAA is
+skipped, because the upscaler already smooths the edges, and the sharpening is weaker.
 
-Temporal upscaling with DLSS, FSR 3.1 and FSR 4 is paused. At the render sizes the game can draw cleanly (720p, or 1440p on a
-4K screen) it flickered textures while moving, so it was taken out of the release until that is fixed. The code is still in
-the repository behind one switch (`kTemporalUpscalers` in `src/gowj_quality.h`), the settings window has no Upscaling card, and
-the vendor libraries are not shipped. The older single-frame **SMAA + FSR 1.0** options above are unaffected.
+## Upscalers: DLSS, FSR, XeSS
+
+The game draws at the *Render resolution* and the upscaler rebuilds the picture at the size of your screen from several
+frames. From 720p a 4K picture comes close to one drawn at 4K. Picked by name at a render resolution as
+large as the screen it is pure anti-aliasing (DLAA, FSR native).
+
+| `gowj_upscaler` | |
+|---|---|
+| `auto` (default) | DLSS on GeForce RTX, XeSS on Intel, FSR on everything else. Off on integrated graphics and cards with under 3.5 GB, and when the render resolution is already that of the screen. |
+| `dlss` | NVIDIA DLSS. |
+| `fsr` | The newest FSR the card can run: FSR 4 on Radeon cards that support it, else FSR 3.1. |
+| `fsr3` | Always FSR 3.1, which runs on every card. |
+| `xess` | Intel XeSS, on every maker's cards. |
+| `off` | SMAA and FSR 1.0 as described above. |
+
+An upscaler that does not start on your card hands over to FSR. The expanded performance overlay (F12) says which one is
+running and at which sizes. It gets exact motion for the camera and for moving characters, and the HUD is laid over the
+finished picture untouched. Windows only.
+
+## Frame generation
+
+`gowj_frame_generation = true` (*Frame generation* in the launcher) shows one more picture between every two of the game's
+with AMD FSR frame generation, which runs on every maker's cards. It doubles the pictures on screen, not the speed at which
+the game reacts, so it is best from 60 frames per second up. The HUD is kept out of it. Read at the start of the game.
+The frame warp is off while it runs. The F12 overlay counts the game's own frames.
+
+## Low latency and frame warp
+
+`gowj_low_latency` (`off`, `on`, `boost`; default `on`) holds the game back until just before a frame is needed, so that
+it reads the newest input: with **NVIDIA Reflex**, **AMD Anti-Lag 2** or **Intel XeLL**, and with the game's own limiter
+on every other card. Measured from a stick movement to the finished picture on an RTX 5070 Ti:
+
+| Frame limit | Before | Now |
+|---|---|---|
+| 60 | 44 ms | 13.5 ms |
+| 120 | 22 ms | 13.5 ms |
+
+`gowj_frame_warp = "on"` turns each finished picture to where you aim right before it is shown. A built-in version runs on
+every card. With your own copy of `nvngx_latewarp.dll` next to the game it is **NVIDIA Reflex 2 Frame Warp**; that file
+is not part of this project. Your weapon and character stay where they are, the world moves.
+
+## HDR
+
+Switch HDR on in Windows, then `gowj_hdr = true` (*HDR* in the launcher or the menu). Highlights such as fire, sparks and
+lamps go up to what the screen reports, while shadows, the HUD and ordinary white look the same as before. The game itself
+only knows ordinary brightness, so the highlights are extended from its picture, not read from hidden data.
+
+| Setting | Default | |
+|---|---|---|
+| `gowj_hdr_paper_white` | `200` | Brightness of ordinary white and the HUD in nits. |
+| `gowj_hdr_peak` | `0` | Brightest highlights in nits; `0` asks the screen. |
+
+## Neural rendering (experimental)
+
+NVIDIA's DLSS 5 model relights the finished picture: deeper contact shadows, more contrast in materials. GeForce RTX only, and
+**you have to bring your own copy** of `nvngx_dlssnr.dll` and put it next to the game; it is not part of this project. Then
+`gowj_neural = true`, or *Neural rendering* in the menu. It is not how the game was meant to look, and it is slow:
+
+| Lines the model works on (`gowj_neural_height`) | RTX 5070 Ti at 4K from 720p |
+|---|---|
+| off | 142 fps |
+| 720 | 124 fps |
+| 1080 (default) | 114 fps |
+| 1440 | 96 fps |
+
+`gowj_neural_strength` (0 to 2) sets how much of it you see, `gowj_neural_compare = true` shows it on the right half only.
 
 ## Low level: lighter game settings
 
@@ -193,8 +261,9 @@ On the **Low** quality level only, the engine's own renderer switches are turned
 large part of the work on weak graphics cards and handhelds. It is not applied on Medium or High, and
 not when the level is Auto and Auto picks Medium or High.
 
-Turned off: dynamic and static decals, dynamic lights and shadows, light-environment shadows, spherical
-harmonic secondary lighting, motion blur, depth of field, ambient occlusion, bloom, light shafts,
+Lighting and colours stay as they are on the other levels.
+
+Turned off: dynamic and static decals, dynamic shadows, light-environment shadows, motion blur, ambient occlusion, bloom, light shafts,
 distortion, SpeedTree leaves and fronds, lens flares, fog volumes, floating-point render targets,
 radial blur, subsurface scattering, image reflections, separate translucency, dynamic iris and textured
 fog. Detail mode goes from 2 to 1 and the engine's anisotropy setting to 0 (the filtering you pick in
@@ -240,7 +309,7 @@ Every time the game starts it looks at your graphics card and picks a level:
 | **high** | 1280x720 | on | 16x | a graphics card with 12 GB or more, on a 1080p-or-larger screen |
 
 Texture-cache size and the number of background pipeline-compile threads also follow the level and
-your hardware (video memory budget and CPU core count). FSR upscaling is on at every level.
+your hardware (video memory budget and CPU core count). The upscaler is on except on integrated graphics and small cards.
 AMD, Intel and NVIDIA cards are treated the same and use the same renderer.
 
 In the launcher, picking a level also sets resolution, anti-aliasing, filtering, draw distance and detail to

@@ -56,6 +56,12 @@
 #include "gowj_profiler.h"
 #endif
 #include "gowj_perf_watch.h"
+
+#include "gowj_latency.h"
+extern "C" void GowjFrameGenReady();
+#ifdef GOWJ_DEV_TOOLS
+extern "C" void GowjLatencyCamera();
+#endif
 #include "gowj_overlay.h"
 #include "gowj_fps_unlock.h"
 #include "gowj_quality.h"
@@ -616,7 +622,8 @@ void PaceToGrid() {
   // Read per call, and re-anchor whenever the cadence changes: g_pace_anchor and
   // g_pace_due belong to this thread alone, so this is also the only place the
   // cvar is allowed to touch them.
-  const int32_t hz = REXCVAR_GET(gowj_pace_hz);
+  // With low latency the limit is kept before the game reads its input; only the rhythm is evened out here.
+  const int32_t hz = rex::glue::LatencyPaces() ? 0 : REXCVAR_GET(gowj_pace_hz);
   const bool smooth = REXCVAR_GET(gowj_pace_smooth);
   if (hz <= 0 && !smooth) {
     g_pace_anchor = 0;
@@ -776,6 +783,11 @@ bool HookRefresh(void* self, uint32_t mailbox_index, uint32_t frontbuffer_w,
   if (result) {
     // Only a true return means new guest pixels exist to show.
     g_guest_seq.fetch_add(1, std::memory_order_release);
+    rex::glue::LatencyFrameDone();
+    GowjFrameGenReady();
+#ifdef GOWJ_DEV_TOOLS
+    GowjLatencyCamera();
+#endif
     PaceToGrid();
   }
   OnEvent(1, QpcUs(owned, done));

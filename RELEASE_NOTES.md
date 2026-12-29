@@ -17,10 +17,20 @@
 - **Much faster, on every graphics card.** The new Fast renderer is the default for AMD, Intel and NVIDIA. It draws
   into ordinary textures instead of a model of the console's video memory, asks for visibility results without stopping
   the card, and leaves out copies nothing reads. *Graphics > Renderer: Standard* is the older way.
+- **DLSS, FSR 4 / 3.1 and XeSS.** They rebuild a 1440p or 4K picture from 720p, without the flicker that kept them out of
+  earlier versions. *Auto* picks the best one for your card; it stays off on integrated graphics.
+- **Low latency.** NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL, and a built-in way on every other card. At a 60 FPS limit
+  input reaches the finished picture in 13.5 ms instead of 44.
+- **Frame generation** with FSR, on every card. **Frame warp** turns the finished picture to where you aim, on every card,
+  or as NVIDIA Reflex 2 with your own `nvngx_latewarp.dll`.
+- **HDR output.** Fire, sparks and lamps use the brightness of an HDR screen.
+- **Neural rendering (experimental).** DLSS 5 with your own `nvngx_dlssnr.dll`, off by default.
+- **Direct mouse.** A leftover of the console's stick easing is gone, so the camera stops when the mouse stops. If turning
+  feels slower than before, raise the sensitivity with F6.
 - **Smooth when unlocked.** The game now runs in the rhythm of the graphics card instead of releasing frames in bursts
   that looked like stutter. Mouse turns follow the game's own time step.
 - **Quality levels set everything.** Picking Low, Medium or High in the launcher also sets resolution, anti-aliasing,
-  filtering, draw distance and detail. Low is as light as it gets.
+  filtering, draw distance and detail. Low is light but keeps the lighting and colours.
 - **Lights no longer shine through walls.**
 
 ## Fixed
@@ -50,6 +60,7 @@
 
 - Only the early campaign has been tested. Multiplayer and online features do not work.
 - Played only on an NVIDIA RTX 5070 Ti. AMD, Intel and handheld graphics run the same code but have not been tried yet.
-- 4K needs a fast graphics card.
+- FSR 4, Anti-Lag 2, XeLL and XeSS on Intel cards have not been tried on such cards.
+- Drawing at 4K without an upscaler needs a fast graphics card.
 - A few in-game hint icons still show controller buttons.
 - The first minutes can stutter while shaders build.

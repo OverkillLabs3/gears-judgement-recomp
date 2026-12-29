@@ -1,4 +1,5 @@
 // Project-local temporal-upscaling support: scene camera capture and frame dumps.
+#include <rex/graphics/d3d12/gowj_motion.h>
 #include <rex/graphics/d3d12/gowj_temporal.h>
 
 #include <wrl/client.h>
@@ -25,7 +26,12 @@ REXCVAR_DEFINE_STRING(gowj_upscale_status, "", "gfx",
                       "Upscaler status line shown by the FPS overlay (set by the GPU plugin)");
 REXCVAR_DEFINE_DOUBLE(gowj_jitter_scale, 1.0, "gfx",
                       "Multiplier on the jitter offsets (debug: a large value makes jitter visible)");
-REXCVAR_DEFINE_INT32(gowj_jitter_phases, 8, "gfx", "Length of the Halton jitter sequence");
+REXCVAR_DEFINE_INT32(gowj_jitter_phases, 0, "gfx", "Length of the Halton jitter sequence (0: from the upscaling ratio)");
+
+#ifdef GOWJ_DEV_TOOLS
+REXCVAR_DEFINE_BOOL(gowj_jitter_test, false, "gfx",
+                    "Every second frame is drawn exactly one pixel to the right: what does not move was not jittered");
+#endif
 
 namespace rex::graphics::d3d12::gowj {
 
@@ -121,8 +127,8 @@ void WriteCamera(uint32_t seq) {
   FILE* f = std::fopen(name, "w");
   if (!f) return;
   auto dump = [&](const char* tag, const SceneCamera& c) {
-    std::fprintf(f, "%s valid=%d matching=%u other=%u\n", tag, int(c.valid), c.draws_matching,
-                 c.draws_other);
+    std::fprintf(f, "%s valid=%d matching=%u other=%u origin_differs=%u\n", tag, int(c.valid), c.draws_matching,
+                 c.draws_other, c.origin_differs);
     for (int i = 0; i < 16; ++i)
       std::fprintf(f, "%s c%d %.9g %.9g %.9g %.9g\n", tag, i, c.c[i][0], c.c[i][1], c.c[i][2],
                    c.c[i][3]);
@@ -164,6 +170,15 @@ void FlushCompleted(D3D12CommandProcessor& cp) {
 
 FrameState& State() { return g_state; }
 
+// For the game executable: the ViewProjection matrix and the camera translation (20 floats) of the frame the
+// game finished last. Returns its number, 0 without a camera. Called on the graphics thread.
+extern "C" __declspec(dllexport) uint32_t gowj_finished_camera(float* out) {
+  if (!g_state.ended_camera.valid) return 0;
+  std::memcpy(out, g_state.ended_camera.c[0], 16 * sizeof(float));
+  std::memcpy(out + 16, g_state.ended_camera.c[5], 4 * sizeof(float));
+  return g_state.ended_frame + 1;
+}
+
 void CaptureOutputIfRequested(D3D12CommandProcessor& cp, ID3D12Resource* output,
                               D3D12_RESOURCE_STATES state) {
   static uint32_t counter = 0, shot_seq = 0;
@@ -181,7 +196,24 @@ void CaptureOutputIfRequested(D3D12CommandProcessor& cp, ID3D12Resource* output,
   g_dump_seq = keep;
 }
 
+static bool g_dump_closed = false;
+
+void CaptureFinalIfRequested(D3D12CommandProcessor& cp, ID3D12Resource* color, const char* name) {
+  if (!g_dump_closed) return;
+  --g_dump_seq;  // the frame that just ended
+  QueueCapture(cp, color, name);
+  ++g_dump_seq;
+}
+
+void CaptureMotionIfRequested(D3D12CommandProcessor& cp, ID3D12Resource* mv) {
+  if (!g_dump_closed) return;
+  --g_dump_seq;
+  QueueCapture(cp, mv, "motion", D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  ++g_dump_seq;
+}
+
 void BeginFrame(D3D12CommandProcessor& cp, uint32_t front_ptr) {
+  g_dump_closed = g_dump_this_frame;
   FlushCompleted(cp);
   // Close out the previous frame's dump (camera text needs both cameras).
   if (g_dump_this_frame) {
@@ -189,19 +221,27 @@ void BeginFrame(D3D12CommandProcessor& cp, uint32_t front_ptr) {
     ++g_dump_seq;
     g_dump_this_frame = false;
   }
+  MotionBeginFrame();
   g_state.ended_camera = g_state.camera;
   g_state.ended_prev_camera = g_state.prev_camera;
   g_state.ended_frame = g_state.frame;
   g_state.ended_jittered = g_state.jitter_this_frame;
   g_state.prev_camera = g_state.camera;
   g_state.camera = SceneCamera();
+  g_state.ended_grain = g_state.grain_seen ? g_state.grain : 0.0f;
+  g_state.grain_seen = false;
+  g_state.ended_post_dst = g_state.post_dst;
+  g_state.ended_post_endian = g_state.post_endian;
+  g_state.post_dst = 0;
   g_state.depth_resolve_dst = 0;
   g_state.depth_dst_count = 0;
   g_state.color_resolve_dst = 0;
   g_state.last_front = front_ptr;
   ++g_state.frame;
-  g_state.shrink_this_frame = false;  // the whole guest frame is rendered at the render size now
   g_state.jitter_this_frame = g_state.jitter_next;
+#ifdef GOWJ_DEV_TOOLS
+  g_state.jitter_this_frame |= REXCVAR_GET(gowj_jitter_test);
+#endif
   g_state.jitter_next = false;
 
   if (g_dump_frames_left <= 0 && (g_state.frame % 30) == 0) {
@@ -220,16 +260,26 @@ void BeginFrame(D3D12CommandProcessor& cp, uint32_t front_ptr) {
   }
 }
 
-void NoteResolve(bool is_depth, uint32_t dst, uint32_t width, uint32_t height, uint32_t) {
+void NoteResolve(bool is_depth, uint32_t dst, uint32_t width, uint32_t height, uint32_t fmt, uint32_t endian) {
+  if (!is_depth && !g_state.post_dst && g_state.camera.valid && width == g_state.scene_w &&
+      height == g_state.scene_h && fmt == uint32_t(xenos::ColorFormat::k_8_8_8_8)) {
+    g_state.post_dst = dst;
+    g_state.post_endian = endian;
+  }
   if (is_depth) {
     g_state.depth_resolve_dst = dst;
+    if (width >= 1024 && height >= 576) {
+      g_state.scene_w = width;
+      g_state.scene_h = height;
+    }
     bool known = false;
     for (uint32_t i = 0; i < g_state.depth_dst_count; ++i) known |= g_state.depth_dsts[i] == dst;
     if (!known && g_state.depth_dst_count < 4) g_state.depth_dsts[g_state.depth_dst_count++] = dst;
   } else if (dst != g_state.last_front) {
     g_state.color_resolve_dst = dst;
-    g_state.guest_w = width;
-    g_state.guest_h = height;
+    // The game reuses the memory of the small depth copies for colour later in the frame.
+    for (uint32_t i = 0; i < g_state.depth_dst_count; ++i)
+      if (g_state.depth_dsts[i] == dst) g_state.depth_dsts[i] = g_state.depth_dsts[--g_state.depth_dst_count];
   }
 }
 
@@ -244,12 +294,41 @@ void SetUpscaleStatus(const char* text) {
               rex::cvar::GetFlagByName("gowj_upscale_status"));
 }
 
-bool ShouldJitter(uint64_t vs_float_bitmap0, uint32_t surface_pitch, uint32_t color_fmt) {
-  if (!Enabled() || !g_state.jitter_this_frame) return false;
-  if ((vs_float_bitmap0 & 0xF) != 0xF) return false;                    // not a world VS
-  if (!g_state.guest_w || surface_pitch != g_state.guest_w) return false;  // not the scene surface
-  (void)color_fmt;
+bool ShouldJitter(uint64_t vs_float_bitmap0, uint32_t surface_pitch, const float* m) {
+  if (!g_state.jitter_this_frame) return false;
+  if ((vs_float_bitmap0 & 0xF) != 0xF) return false;
+  if (!g_state.scene_w || surface_pitch != g_state.scene_w) return false;
+  // The w column of a ViewProjection matrix is the view direction. Full-screen passes and the HUD keep
+  // other data in c0..c3. Once the camera of this frame is known the direction has to be the camera's.
+  const float x = m[3], y = m[7], z = m[11];
+  if (!(std::fabs(x * x + y * y + z * z - 1.0f) < 0.02f)) return false;
+  const SceneCamera& cam = g_state.camera;
+  return !cam.valid || (std::fabs(x - cam.c[0][3]) < 1e-3f && std::fabs(y - cam.c[1][3]) < 1e-3f &&
+                        std::fabs(z - cam.c[2][3]) < 1e-3f);
+}
+
+bool IsGrainPass(const RegisterFile& regs, uint64_t ps_float_bitmap0, uint32_t used_texture_mask) {
+  if (!g_state.jitter_this_frame || g_state.grain_seen || !g_state.camera.valid) return false;
+  if (!(ps_float_bitmap0 & 8) || !(used_texture_mask & 4)) return false;
+  if (regs.Get<reg::RB_SURFACE_INFO>().surface_pitch != g_state.scene_w ||
+      regs.Get<reg::RB_COLOR_INFO>().color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8)
+    return false;
+  const xenos::xe_gpu_texture_fetch_t noise = regs.GetTextureFetch(2);
+  if (noise.format != xenos::TextureFormat::k_8 || noise.size_2d.width != 63 || noise.size_2d.height != 63) return false;
+  g_state.grain_seen = true;
+  g_state.grain = regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 3 * 4 + 3);
   return true;
+}
+
+void JitterMatrix(float* m) {
+  float px[2];
+  JitterPixels(px);
+  const float jx = 2.0f * px[0] / float(g_state.scene_w * g_state.scale_x);
+  const float jy = -2.0f * px[1] / float(g_state.scene_h * g_state.scale_y);
+  for (int r = 0; r < 4; ++r) {
+    m[r * 4 + 0] += jx * m[r * 4 + 3];
+    m[r * 4 + 1] += jy * m[r * 4 + 3];
+  }
 }
 
 static double Halton(uint32_t i, uint32_t b) {
@@ -265,18 +344,19 @@ static double Halton(uint32_t i, uint32_t b) {
 void JitterPixels(float out[2]) { JitterPixelsForFrame(g_state.frame, out); }
 
 void JitterPixelsForFrame(uint32_t frame, float out[2]) {
-  int phases = std::max(1, REXCVAR_GET(gowj_jitter_phases));
+#ifdef GOWJ_DEV_TOOLS
+  if (REXCVAR_GET(gowj_jitter_test)) {
+    out[0] = float(frame & 1);
+    out[1] = 0.0f;
+    return;
+  }
+#endif
+  int phases = REXCVAR_GET(gowj_jitter_phases);
+  if (phases <= 0) phases = std::max(8, int(8.0f * g_state.upscale_ratio * g_state.upscale_ratio + 0.99f));
   uint32_t i = (frame % uint32_t(phases)) + 1;
   double s = REXCVAR_GET(gowj_jitter_scale);
   out[0] = float((Halton(i, 2) - 0.5) * s);
   out[1] = float((Halton(i, 3) - 0.5) * s);
-}
-
-void JitterNdc(uint32_t host_w, uint32_t host_h, float out[2]) {
-  float px[2];
-  JitterPixels(px);
-  out[0] = 2.0f * px[0] / float(host_w);
-  out[1] = -2.0f * px[1] / float(host_h);
 }
 
 void NoteSceneDraw(const float* vs_consts, uint32_t color_fmt, uint32_t index_count) {
@@ -292,8 +372,12 @@ void NoteSceneDraw(const float* vs_consts, uint32_t color_fmt, uint32_t index_co
     cam.draws_matching = 1;
     return;
   }
-  if (std::memcmp(cam.c, vs_consts, 4 * 4 * sizeof(float)) == 0)
+  if (std::memcmp(cam.c, vs_consts, 4 * 4 * sizeof(float)) == 0) {
     ++cam.draws_matching;
+#ifdef GOWJ_DEV_TOOLS
+    if (std::memcmp(cam.c[5], vs_consts + 5 * 4, 3 * sizeof(float)) != 0) ++cam.origin_differs;
+#endif
+  }
   else
     ++cam.draws_other;
 }
@@ -328,7 +412,9 @@ void OnDrawTextures(D3D12CommandProcessor& cp, D3D12TextureCache& tc, const Regi
       }
     }
     if (!g_dump_this_frame || (g_depth_dumped && g_color_dumped)) continue;
-    bool want_depth = !g_depth_dumped && g_state.depth_resolve_dst && base == g_state.depth_resolve_dst;
+    const bool scene_size = tf.size_2d.width + 1 == g_state.scene_w && tf.size_2d.height + 1 == g_state.scene_h;
+    bool want_depth = false;
+    for (uint32_t k = 0; k < g_state.depth_dst_count; ++k) want_depth |= !g_depth_dumped && scene_size && base == g_state.depth_dsts[k];
     bool want_color = !g_color_dumped && g_state.color_resolve_dst && base == g_state.color_resolve_dst;
     if (!want_depth && !want_color) continue;
     uint32_t w = 0, h = 0;

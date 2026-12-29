@@ -28,6 +28,7 @@ struct SceneCamera {
   bool valid = false;
   float c[16][4] = {};
   uint32_t draws_matching = 0;  // later draws of the frame whose c0..c3 equal the captured ones
+  uint32_t origin_differs = 0;  // of the matching ones, how many carry another c5
   uint32_t draws_other = 0;     // qualifying draws whose c0..c3 differ
 };
 
@@ -39,8 +40,13 @@ struct FrameState {
   uint32_t depth_dsts[4] = {};  // every depth resolve destination of this frame
   uint32_t depth_dst_count = 0;
   uint32_t color_resolve_dst = 0;  // scene colour (non-frontbuffer colour resolve)
+  uint32_t post_endian = 0, ended_post_endian = 0;
+  uint32_t post_dst = 0, ended_post_dst = 0;  // copy of the finished picture before the HUD
   uint32_t last_front = 0;
   uint32_t scale_x = 1, scale_y = 1;
+  bool draw_jittered = false;  // the draw being recorded is world geometry for an upscaler
+  uint32_t sharper_mips = 0;   // quarters of a mip level
+  float upscale_ratio = 1.0f;  // output height over render height of the last upscaled frame
   uint32_t last_upscaled_frame = 0xFFFFFFFFu;
   // The frame that just ended (BeginFrame runs at the swap, after its draws): its camera, the camera
   // before it and the frame number its jitter was taken from. The end-of-frame upscaler uses these.
@@ -51,10 +57,10 @@ struct FrameState {
   bool ended_jittered = false;  // whether the frame that just ended was jittered
   bool jitter_this_frame = false;
   bool jitter_next = false;  // set by a successful end-of-frame upscale: jitter the next frames
-  // Decided once per frame (BeginFrame): rasterise world geometry into the render region only
-  // when the previous frame went through the upscaler, so menus and loading screens are left alone.
-  bool shrink_this_frame = false;
-  uint32_t guest_w = 0, guest_h = 0;  // guest scene size (colour resolve size), persists across frames
+  float grain = 0.0f;       // strength of the film grain taken out of this frame
+  bool grain_seen = false;
+  float ended_grain = 0.0f;
+  uint32_t scene_w = 0, scene_h = 0;  // guest size of the scene depth, persists across frames
 };
 
 FrameState& State();
@@ -62,7 +68,7 @@ FrameState& State();
 // Dump capture: create "gowj_dump.now" in the working directory. The next two frames write
 // gowj_dump/f<k>_{depth,color}.bin and f<k>_cam.txt.
 void BeginFrame(D3D12CommandProcessor& cp, uint32_t front_ptr);
-void NoteResolve(bool is_depth, uint32_t dst, uint32_t width, uint32_t height, uint32_t fmt);
+void NoteResolve(bool is_depth, uint32_t dst, uint32_t width, uint32_t height, uint32_t fmt, uint32_t endian);
 // Called for each draw with a pixel shader. vs_consts: pointer to 4*256 floats of VS constants.
 void NoteSceneDraw(const float* vs_consts, uint32_t color_fmt, uint32_t index_count);
 // Text for the FPS overlay (cvar gowj_upscale_status); only touches the cvar when the text changes.
@@ -71,21 +77,23 @@ void SetUpscaleStatus(const char* text);
 // gowj_dump/f0_shot<N>.bin (R10G10B10A2, same header as the other dumps). Headless screenshots.
 void CaptureOutputIfRequested(D3D12CommandProcessor& cp, ID3D12Resource* output,
                               D3D12_RESOURCE_STATES state);
+// Part of the dump above: the finished guest frame, f<k>_final.bin.
+void CaptureFinalIfRequested(D3D12CommandProcessor& cp, ID3D12Resource* color, const char* name = "final");
+void CaptureMotionIfRequested(D3D12CommandProcessor& cp, ID3D12Resource* mv);  // f<k>_motion.bin
 // Master switch (cvar gowj_temporal).
 bool Enabled();
-// True for draws that should be sub-pixel jittered: world-geometry vertex shaders (read c0..c3,
-// the ViewProjection matrix) drawing into the scene target (surface pitch == guest scene width).
-// vs_float_bitmap0: first 64 bits of the vertex shader's float constant bitmap.
-bool ShouldJitter(uint64_t vs_float_bitmap0, uint32_t surface_pitch, uint32_t color_fmt);
-// Jitter for this frame in NDC units (add to the NDC offset); host_w/h = host render size.
-void JitterNdc(uint32_t host_w, uint32_t host_h, float out[2]);
+// True for draws that get the sub-pixel jitter: world geometry (c0..c3 hold the camera's ViewProjection)
+// drawn into the full-size scene surface. vs_float_bitmap0: first 64 bits of the vertex shader's float
+// constant bitmap; vs_consts: the vertex shader constants.
+bool ShouldJitter(uint64_t vs_float_bitmap0, uint32_t surface_pitch, const float* vs_consts);
+// True for the first draw of a frame that applies film grain (the game's final full-screen pass) while an
+// upscaler runs. Remembers the strength (c3.w) for the upscaled picture.
+bool IsGrainPass(const RegisterFile& regs, uint64_t ps_float_bitmap0, uint32_t used_texture_mask);
+// Adds this frame's jitter to a ViewProjection matrix (clip.xy += jitter * clip.w).
+void JitterMatrix(float* c0);
 // Jitter for this frame in render-target pixels, as handed to an upscaler (x right, y down).
 void JitterPixels(float out[2]);
 void JitterPixelsForFrame(uint32_t frame, float out[2]);
-// Render-resolution scale of the scene (1.0 = native). World geometry is rasterised into the
-// top-left (fx*W, fy*H) region of the target and the upscaler reconstructs the full size.
-// Only active while the upscaler is usable. out_w/out_h = full host target size.
-bool RenderScale(uint32_t out_w, uint32_t out_h, float* fx, float* fy, uint32_t* rw, uint32_t* rh);
 // 0 = off, 1 = DLSS, 2 = FSR 3.1, 3 = FSR 4 (cvar gowj_upscaler).
 int SelectedUpscaler();
 // Upscaler (DLSS) hooks. UpscaleEnabled(): cvar gowj_dlss && temporal pipeline on.
@@ -94,11 +102,13 @@ void NoteDepthTexture(ID3D12Resource* depth);
 // End-of-frame upscaling. Called at the swap with the finished guest frame (colour: the frontbuffer
 // texture, in_w x in_h active pixels). On success the upscaled picture is in `out` (output size,
 // R10G10B10A2, ready to be sampled) and the presenter should use it instead of the guest frame.
+// without_hud: the same picture before the HUD was drawn, or null. The HUD is then laid over afterwards.
 struct FinalImage {
   ID3D12Resource* resource = nullptr;
   uint32_t w = 0, h = 0;
 };
-bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, uint32_t in_w, uint32_t in_h,
+// mapping: the component mapping that gives the two pictures their real colours. The result is plain RGBA.
+bool UpscaleFinal(D3D12CommandProcessor& cp, ID3D12Resource* color, ID3D12Resource* without_hud, uint32_t mapping, uint32_t in_w, uint32_t in_h,
                   FinalImage& out);
 // Index of the first VS constant register at which 4 consecutive rows equal this frame's camera
 // matrix (0..252), or -1.

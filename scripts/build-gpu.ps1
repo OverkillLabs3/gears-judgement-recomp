@@ -1,16 +1,16 @@
 <#
 .SYNOPSIS
-  Builds the GPU plugin with DLSS and FSR support (optional).
+  Builds the GPU plugin: the native renderer, the upscalers and frame generation.
 
 .DESCRIPTION
   The stock ReXGlue SDK plugin does not know about upscalers. This script
     1. clones the ReXGlue SDK at the version this project is built against,
     2. applies gpu\patches\*.patch and copies gpu\files\ into it,
-    3. fetches the public NVIDIA DLSS and AMD FidelityFX API headers (nothing is redistributed),
-    4. builds rexruntime.dll and rexgpu-xenos.dll into out\gpu\, together with the official nvngx_dlss.dll and
-    AMD FidelityFX loader and upscaler DLLs.
-  scripts\build.ps1 then picks the two DLLs up automatically. Without them the game still builds
-  and runs with the stock plugin; only the upscaler options are unavailable.
+    3. fetches the public NVIDIA DLSS, AMD FidelityFX and Intel XeSS SDKs,
+    4. builds rexruntime.dll and rexgpu-xenos.dll into out\gpu\, together with the vendors' own signed
+       DLSS, FSR, XeSS and XeLL libraries.
+  scripts\build.ps1 then picks them up automatically. Without them the game still builds
+  and runs with the stock plugin; only the options that need them are unavailable.
 
   The first run downloads the SDK with its third-party libraries and compiles about 700 files;
   expect 10 to 20 minutes and about 3 GB of disk space in out\gpu-build\.
@@ -102,22 +102,31 @@ if (-not (Test-Path $marker) -or (Get-Content $marker -Raw).Trim() -ne $want) {
     Set-Content $marker $want
 }
 
-# ---- public API headers (not redistributed) ----------------------------------------------------
+# ---- the vendors' SDKs --------------------------------------------------------------------------
 $dlss = Join-Path $work 'dlss-sdk'
 if (-not (Test-Path (Join-Path $dlss 'include\nvsdk_ngx.h'))) {
     Step 'Fetching the NVIDIA DLSS SDK headers'
     Run 'git clone DLSS' { git clone --depth 1 https://github.com/NVIDIA/DLSS.git $dlss }
 }
 $ffx = Join-Path $work 'ffx-sdk'
-if (-not (Test-Path (Join-Path $ffx 'Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_dx12.dll'))) {
+if (-not (Test-Path (Join-Path $ffx 'Kits\FidelityFX\framegeneration\include'))) {
     Step 'Fetching the AMD FidelityFX API headers'
     if (-not (Test-Path (Join-Path $ffx '.git'))) {
     Run 'git clone FidelityFX' { git clone --depth 1 --filter=blob:none --sparse https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git $ffx }
     }
     Push-Location $ffx
     try {
-        Run 'sparse checkout' { git sparse-checkout set Kits/FidelityFX/api/include Kits/FidelityFX/upscalers/include Kits/FidelityFX/signedbin }
+        Run 'sparse checkout' { git sparse-checkout set Kits/FidelityFX/api/include Kits/FidelityFX/upscalers/include Kits/FidelityFX/framegeneration/include Kits/FidelityFX/signedbin }
     } finally { Pop-Location }
+}
+$xess = Join-Path $work 'xess-sdk'
+if (-not (Test-Path (Join-Path $xess 'bin\libxess.dll'))) {
+    Step 'Fetching the Intel XeSS SDK'
+    if (-not (Test-Path (Join-Path $xess '.git'))) {
+        Run 'git clone XeSS' { git clone --depth 1 --filter=blob:none --sparse https://github.com/intel/xess.git $xess }
+    }
+    Push-Location $xess
+    try { Run 'sparse checkout' { git sparse-checkout set --no-cone /inc/ /bin/libxess.dll /bin/libxell.dll /LICENSE.txt } } finally { Pop-Location }
 }
 
 # ---- build -------------------------------------------------------------------------------------
@@ -128,6 +137,7 @@ try {
     Run 'cmake configure' {
         cmake --preset win-amd64 "-DGOWJ_DEV_TOOLS=$devFlag" "-DGOWJ_DLSS_SDK=$($dlss.Replace([string][char]92, '/'))" `
             "-DGOWJ_FFX_SDK=$($ffx.Replace([string][char]92, '/'))/Kits/FidelityFX" `
+            "-DGOWJ_XESS_SDK=$($xess.Replace([string][char]92, '/'))" `
             -DREXGPU_LTO=ON -DREXGPU_PGO=use "-DREXGPU_PGO_PROFDATA=$($root.Replace([string][char]92, '/'))/gpu/pgo/rexgpu-xenos.profdata"
     }
     Step 'Building rexruntime.dll and rexgpu-xenos.dll (this takes a while)'
@@ -140,12 +150,13 @@ foreach ($dll in 'rexgpu-xenos.dll', 'rexruntime.dll') {
     if (-not $src) { Fail "$dll was not produced." }
     Copy-Item $src.FullName $outDir -Force
 }
-# The official, signed runtime libraries the upscalers load next to the exe (redistribution is permitted
-# by both vendors; see THIRD_PARTY_NOTICES.txt).
+# The official, signed runtime libraries the game loads next to the exe (redistribution is permitted
+# by all three vendors; see THIRD_PARTY_NOTICES.txt).
 Copy-Item (Join-Path $dlss 'lib\Windows_x86_64\rel\nvngx_dlss.dll') $outDir -Force
-foreach ($n in 'loader', 'upscaler') {
+foreach ($n in 'loader', 'upscaler', 'framegeneration') {
     Copy-Item (Join-Path $ffx "Kits\FidelityFX\signedbin\amd_fidelityfx_${n}_dx12.dll") $outDir -Force
 }
+foreach ($n in 'libxess.dll', 'libxell.dll') { Copy-Item (Join-Path $xess "bin\$n") $outDir -Force }
 Step 'Done'
-Write-Host "GPU plugin with DLSS / FSR support: $outDir" -ForegroundColor Green
+Write-Host "GPU plugin: $outDir" -ForegroundColor Green
 Write-Host 'Run scripts\build.ps1 to build the game with it.'

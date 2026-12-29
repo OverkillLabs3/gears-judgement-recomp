@@ -139,7 +139,7 @@
       {
        "Id": "resolution",
        "Label": "Render resolution",
-       "Hint": "The size the game draws at before it is scaled to your screen. 4K needs a fast card and the Fast renderer.",
+       "Hint": "The size the game draws at before it is brought to your screen. 4K needs a fast card and the Fast renderer.",
        "Details": "",
        "Kind": "choice",
        "Default": 0,
@@ -191,7 +191,199 @@
      ]
     },
     {
+     "Title": "Upscaling and HDR",
+     "Note": "The upscaler starts from the render resolution above and rebuilds the picture at the size of your screen.",
+     "Settings": [
+      {
+       "Id": "upscaler",
+       "Label": "Upscaler",
+       "Hint": "Auto uses DLSS on GeForce RTX, XeSS on Intel and FSR on everything else, when the render resolution is below that of your screen.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Auto",
+         "Set": {
+          "gowj_upscaler": "\"auto\""
+         }
+        },
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_upscaler": "\"off\""
+         }
+        },
+        {
+         "Text": "DLSS",
+         "Set": {
+          "gowj_upscaler": "\"dlss\""
+         }
+        },
+        {
+         "Text": "FSR 4 / 3.1",
+         "Set": {
+          "gowj_upscaler": "\"fsr\""
+         }
+        },
+        {
+         "Text": "FSR 3.1",
+         "Set": {
+          "gowj_upscaler": "\"fsr3\""
+         }
+        },
+        {
+         "Text": "XeSS",
+         "Set": {
+          "gowj_upscaler": "\"xess\""
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "framegen",
+       "Label": "Frame generation",
+       "Hint": "FSR frame generation, on every card: one more picture between every two. Best from 60 FPS up. It looks smoother but does not respond faster.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_frame_generation": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_frame_generation": "true"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "hdr",
+       "Label": "HDR",
+       "Hint": "Brighter highlights on an HDR screen. Switch HDR on in Windows first.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_hdr": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_hdr": "true"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "paper",
+       "Label": "HDR brightness",
+       "Hint": "How bright ordinary white and the HUD are.",
+       "Kind": "slider",
+       "Key": "gowj_hdr_paper_white",
+       "Minimum": 80,
+       "Maximum": 500,
+       "Step": 10,
+       "Default": 200,
+       "Unit": " nits",
+       "Scale": 1,
+       "Format": "0.####",
+       "WindowsOnly": true
+      },
+      {
+       "Id": "neural",
+       "Label": "Neural rendering (experimental)",
+       "Hint": "DLSS 5 on GeForce RTX. Needs your own nvngx_dlssnr.dll next to the game, and costs a lot of speed.",
+       "Kind": "toggle",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_neural": "false"
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_neural": "true"
+         }
+        }
+       ],
+       "WindowsOnly": true
+      }
+     ]
+    },
+    {
+     "Title": "Response",
+     "Settings": [
+      {
+       "Id": "latency",
+       "Label": "Low latency",
+       "Hint": "Shows newer input in every frame: Reflex, Anti-Lag 2 or XeLL, and a built-in way on other cards.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 1,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_low_latency": "\"off\""
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_low_latency": "\"on\""
+         }
+        },
+        {
+         "Text": "Boost",
+         "Set": {
+          "gowj_low_latency": "\"boost\""
+         }
+        }
+       ],
+       "WindowsOnly": true
+      },
+      {
+       "Id": "warp",
+       "Label": "Frame warp",
+       "Hint": "Turns each finished picture to where you aim right before it is shown. With your own nvngx_latewarp.dll next to the game it is Reflex 2.",
+       "Details": "",
+       "Kind": "choice",
+       "Default": 0,
+       "Options": [
+        {
+         "Text": "Off",
+         "Set": {
+          "gowj_frame_warp": "\"off\""
+         }
+        },
+        {
+         "Text": "On",
+         "Set": {
+          "gowj_frame_warp": "\"on\""
+         }
+        }
+       ],
+       "WindowsOnly": true
+      }
+     ]
+    },
+    {
      "Title": "Anti-aliasing and sharpness",
+     "Note": "Anti-aliasing and FSR 1 are for when the upscaler is off.",
      "Settings": [
       {
        "Id": "smaa",
@@ -285,6 +477,7 @@
           "gowj_quality": "\"auto\""
          },
          "Also": {
+          "upscaler": 0,
           "smaa": 0,
           "filtering": 0,
           "distance": 0,
@@ -298,6 +491,7 @@
          },
          "Also": {
           "resolution": 0,
+          "upscaler": 0,
           "smaa": 2,
           "filtering": 1,
           "distance": 1,
@@ -312,6 +506,7 @@
          },
          "Also": {
           "resolution": 1,
+          "upscaler": 0,
           "smaa": 1,
           "filtering": 2,
           "distance": 0,
@@ -325,6 +520,7 @@
          },
          "Also": {
           "resolution": 1,
+          "upscaler": 0,
           "smaa": 1,
           "filtering": 3,
           "distance": 2,

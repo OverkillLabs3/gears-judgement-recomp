@@ -30,6 +30,8 @@ set(GOWJ_SOURCES
     src/gowj_xam_input_guard.cpp
     src/gowj_motion_blur.cpp
     src/gowj_render_scale.cpp
+    src/gowj_latency.cpp
+    src/gowj_aim.cpp
 )
 if(WIN32)
     list(APPEND GOWJ_SOURCES

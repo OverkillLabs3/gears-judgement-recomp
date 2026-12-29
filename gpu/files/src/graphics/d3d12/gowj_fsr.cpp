@@ -1,6 +1,7 @@
 // AMD FidelityFX Super Resolution backend for the temporal pipeline. Nothing from AMD is
 // redistributed: amd_fidelityfx_loader_dx12.dll (and the upscaler provider next to it) are loaded
 // from the game folder when present.
+#include <rex/graphics/d3d12/gowj_framegen.h>
 #include <rex/graphics/d3d12/gowj_fsr.h>
 
 #include <cstdlib>
@@ -97,9 +98,7 @@ bool FsrInit(ID3D12Device* device) {
         g_versions.push_back({ids[i], names[i] ? names[i] : ""});
         REXGPU_WARN("FSR provider {}: id=0x{:X} '{}'", i, ids[i], names[i] ? names[i] : "?");
         std::string nm = names[i] ? names[i] : "";
-        if (nm.find("4.") != std::string::npos && nm.find("FSR") != std::string::npos &&
-            nm.find("3.") == std::string::npos)
-          g_fsr4 = true;
+        if (nm.find_first_of("0123456789") != std::string::npos && nm[nm.find_first_of("0123456789")] == '4') g_fsr4 = true;
       }
     }
   }
@@ -112,6 +111,7 @@ bool FsrInit(ID3D12Device* device) {
 }
 
 bool FsrHasFsr4() { return g_fsr4; }
+void* FfxFunctions() { return g_module && g_fn.CreateContext ? &g_fn : nullptr; }
 const char* FsrProviderName() { return g_provider.c_str(); }
 
 static bool CreateCtx(const FsrEval& e) {
@@ -126,9 +126,11 @@ static bool CreateCtx(const FsrEval& e) {
   c.be.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
   c.be.device = g_device;
   c.up.header.pNext = &c.be.header;
-  // Pick a provider by major version (names look like "FSR 3.1.5" / "FSR 4.0.2").
+  // Without a wanted version the library takes the newest one the card can run: FSR 4 (its light model on
+  // small chips), a newer one from the driver, or FSR 3.1.
   uint64_t chosen = 0;
   for (const Version& v : g_versions) {
+    if (!e.wanted_major) break;
     const size_t p = v.name.find_first_of("0123456789");
     if (p == std::string::npos) continue;
     int major = v.name[p] - '0';
@@ -177,8 +179,20 @@ bool FsrEvaluate(ID3D12GraphicsCommandList* list, const FsrEval& e) {
   d.depth = ffxApiGetResourceDX12(e.depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
   d.motionVectors = ffxApiGetResourceDX12(e.motion, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
   d.output = ffxApiGetResourceDX12(e.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
-  // The guest scene colour is created TYPELESS; give FidelityFX a concrete format to view it with.
-  d.color.description.format = FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM;
+  // The guest's picture is created TYPELESS; give FidelityFX a concrete format to view it with.
+  switch (e.color->GetDesc().Format) {
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+      d.color.description.format = FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM;
+      break;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+      d.color.description.format = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+      break;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+      d.color.description.format = FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM;
+      break;
+    default:
+      break;
+  }
   d.jitterOffset = {e.jitter_x, e.jitter_y};
   d.motionVectorScale = {1.0f, 1.0f};
   d.renderSize = {e.render_w, e.render_h};
@@ -210,6 +224,7 @@ void FsrShutdown() {
 
 bool FsrInit(ID3D12Device*) { return false; }
 bool FsrHasFsr4() { return false; }
+void* FfxFunctions() { return nullptr; }
 const char* FsrProviderName() { return ""; }
 bool FsrEvaluate(ID3D12GraphicsCommandList*, const FsrEval&) { return false; }
 void FsrShutdown() {}

@@ -15,8 +15,7 @@ struct FsrEval {
   bool reset = false;
   float frame_ms = 16.7f;
   float camera_near = 10.0f, camera_far = 8000.0f, fov_y = 1.0f;
-  // 3 = FSR 3.1, 4 = FSR 4 (when the loader reports it), 0 = whatever the loader picks
-  int wanted_major = 3;
+  int wanted_major = 0;  // 3 = FSR 3.1, 0 = the newest one the card can run
 };
 
 // Loads amd_fidelityfx_loader_dx12.dll from the game folder and enumerates the providers.
