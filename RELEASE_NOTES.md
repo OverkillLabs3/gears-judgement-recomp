@@ -36,19 +36,22 @@ The source code is in this repository.
 - **New: ultrawide.** 21:9, 32:9 and 16:10 screens show more of the world. The HUD and films keep their shape.
 - **New: button prompts** show your keys, Xbox buttons or PlayStation buttons, whichever you are using.
 - **New: Linux and macOS support**, experimental.
+- **New:** Italian in the list of languages, for game files that have it.
 - **Faster:** the Fast renderer draws into ordinary textures instead of a model of the console's video memory and asks for visibility without stopping the card. *Graphics*, *Renderer: Standard* is the older way.
 - **Better: shaders are compiled ahead**, on the first start, from your own game files. Press Esc to play at once; the rest follows in the background.
 - **Better: even motion.** The game measured its own frames up to a third too long or too short. It now gets an even time step and runs in the rhythm of the graphics card.
 - **Better: direct mouse.** A leftover of the console's stick easing is gone. If turning feels slower than before, raise the sensitivity with **F6**.
 - **Better:** the quality levels set resolution, anti-aliasing, filtering, draw distance and detail. Low keeps the lighting and colours.
-- **Fixed:** the picture could freeze while the sound went on, most often in heavy fights or after Alt+Tab.
+- **Fixed:** the picture could freeze while the sound went on, most often in heavy fights or after Alt+Tab (#25 by @Ampher-4).
 - **Fixed:** crashes a few seconds after the start, while closing the game, and on a PC without a sound device.
 - **Fixed:** a black window for up to a minute after an update, a new driver or a new card.
 - **Fixed:** hints during play named the wrong key for some actions.
 - **Fixed:** a resolution chosen in the launcher after the first start did not stay.
 - **Fixed:** a different version of `default.xex` closed the game without a word. Now a message says what is needed.
 - **Fixed:** the program could pick a copy of the game next to it instead of the folder you chose.
-- **Fixed:** lights shone through walls.
+- **Fixed:** lights shone through walls (#26 by @Ampher-4).
+- **Fixed:** the game crashed after a few seconds in Spanish.
+- **Fixed:** the settings window did not fit on a screen with large scaling, such as a television at 300%.
 - **Changed keys:** menu on **Insert** (was F4, which still opens the complete list), overlay on **F12** or F9, mouse sensitivity on **F5** and **F6** (was F11 and F12), and **F1** releases the mouse.
 
 ## Updating from 0.2.1
@@ -66,4 +69,4 @@ Extract over your existing folder and delete `Graphics Settings.exe`. Your `conf
 - macOS: the app is not notarized: after the first blocked start, use **System Settings**, **Privacy & Security**, **Open Anyway**.
 - Some help texts still name controller buttons when you play with the keyboard. The hint to skip a film shows the Back button: on the keyboard it is **Tab**.
 
-Thanks to everyone who contributed, reported issues and tested.
+Thanks to @Ampher-4 for two important fixes, and to everyone who reported issues and tested.

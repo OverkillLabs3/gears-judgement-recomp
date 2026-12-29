@@ -41,6 +41,12 @@ public partial class MainWindow : Window
         if (Array.IndexOf(args, "--releases") is > 0 and var server) updater = new Updater(game, args[server + 1], args[server + 1]);
 #endif
         InitializeComponent();
+        var screen = SystemParameters.WorkArea.Size;
+#if DEBUG
+        // --screen <width>x<height>: as if the screen had only this much room, in units of 1/96 inch
+        if (Array.IndexOf(args, "--screen") is > 0 and var size) screen = Size.Parse(args[size + 1].Replace('x', ','));
+#endif
+        FitScreen(screen);
         Title = game.Name + " Launcher";
         SideTitle.Text = string.Join("\n", game.Logo);
         Header.Text = "PC LAUNCHER" + (game.Version.Length == 0 ? "" : "  \u00b7  VERSION " + game.Version);
@@ -590,6 +596,18 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor, ref Monitor info);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    // A television at 300% or a small handheld has less room than the window wants, and Play is at the bottom.
+    private void FitScreen(Size screen)
+    {
+        double fit = Math.Min(screen.Width / MinWidth, screen.Height / MinHeight);
+        if (fit < 1)
+        {
+            Frame.LayoutTransform = new ScaleTransform(fit, fit);
+            MinWidth *= fit; MinHeight *= fit;
+        }
+        Width = Math.Min(Width, screen.Width); Height = Math.Min(Height, screen.Height);
+    }
 
     // A window without a system frame covers the taskbar when it is maximized, unless it is told the work area.
     private IntPtr KeepTaskbarVisible(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)

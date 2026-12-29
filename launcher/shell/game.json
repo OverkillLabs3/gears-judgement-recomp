@@ -1094,6 +1094,13 @@
          }
         },
         {
+         "Text": "Italian",
+         "Set": {
+          "user_language": "6",
+          "user_country": "50"
+         }
+        },
+        {
          "Text": "Korean",
          "Set": {
           "user_language": "7",
