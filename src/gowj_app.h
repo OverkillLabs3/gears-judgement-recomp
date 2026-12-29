@@ -53,6 +53,7 @@
 #include "gowj_preload.h"
 #ifdef _WIN32
 #include "gowj_pso_library.h"
+#include "gowj_level_feed.h"
 #endif
 #include "gowj_perf_watch.h"
 #include "gowj_crash_watch.h"
@@ -821,6 +822,7 @@ class GowjApp : public rex::ReXApp {
   void OnPreLaunchModule() override {
     DumpCvarRegistry();
 #ifdef _WIN32
+    rex::glue::StartLevelFeed();
     // The runtime reads its shader store right after this. The list was made with the fast renderer.
     if (rex::cvar::GetFlagByName("gowj_renderer") != "standard") {
       rex::glue::PreloadShaders(paths_.game_data_root, paths_.cache_root);

@@ -1,8 +1,24 @@
 Ray tracing: hands the solid scene draws, meshes with holes, shadow casters, glass, water and glowing things to gowj_rays, and
-gives it the place of the game's ambient occlusion.
+gives it the place of the game's ambient occlusion. For path tracing, draws surfaces without the light of the level, and tells
+which files the game reads.
 
+diff --git a/include/rex/filesystem/devices/host_path_entry.h b/include/rex/filesystem/devices/host_path_entry.h
+index e061b066..e7bfdd20 100644
+--- a/include/rex/filesystem/devices/host_path_entry.h
++++ b/include/rex/filesystem/devices/host_path_entry.h
+@@ -20,6 +20,10 @@ namespace rex::filesystem {
+ 
+ class HostPathDevice;
+ 
++// Called with each file of the host that the guest reads from its start, on the thread that reads. Null: nobody asks.
++void NotifyFileOpened(void (*opened)(const std::filesystem::path& path));
++void FileReadFromStart(const std::filesystem::path& path);
++
+ class HostPathEntry : public Entry {
+  public:
+   HostPathEntry(Device* device, Entry* parent, const std::string_view path,
 diff --git a/include/rex/graphics/d3d12/command_processor.h b/include/rex/graphics/d3d12/command_processor.h
-index d6bee496..e64b12b5 100644
+index d6bee496..48ff9060 100644
 --- a/include/rex/graphics/d3d12/command_processor.h
 +++ b/include/rex/graphics/d3d12/command_processor.h
 @@ -75,6 +75,8 @@ class D3D12CommandProcessor : public CommandProcessor {
@@ -14,45 +30,152 @@ index d6bee496..e64b12b5 100644
    uint64_t GetCurrentSubmission() const { return submission_current_; }
    uint64_t GetCompletedSubmission() const { return submission_completed_; }
  
+@@ -764,6 +766,12 @@ class D3D12CommandProcessor : public CommandProcessor {
+   FloatConstantCache uploaded_float_constants_pixel_;
+   uint8_t float_constant_scratch_[4096];
+   bool gowj_grain_draw_ = false;   // the current draw is the final pass and its film grain is left out
++  // Stands in for the lightmaps of a draw: from this texture on, two of them.
++  uint32_t GowjWhiteTexture();
++  uint32_t gowj_white_texture_ = UINT32_MAX - 2, gowj_white_view_ = UINT32_MAX;
++  Microsoft::WRL::ComPtr<ID3D12Resource> gowj_white_;
++  uint32_t gowj_white_vertices_ = 0;
++  bool gowj_glow_draw_ = false;  // a mesh is drawn once more, only with what it gives off itself
+   bool gowj_jitter_draw_ = false;  // the vertex constants of the current draw carry the temporal jitter
+ 
+   // Whether the latest shared memory and EDRAM buffer binding contains the
 diff --git a/include/rex/graphics/d3d12/render_target_cache.h b/include/rex/graphics/d3d12/render_target_cache.h
-index ff772760..0c73a2f2 100644
+index ff772760..af05e99a 100644
 --- a/include/rex/graphics/d3d12/render_target_cache.h
 +++ b/include/rex/graphics/d3d12/render_target_cache.h
-@@ -60,6 +60,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
+@@ -60,6 +60,11 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    bool Update(bool is_rasterization_done, reg::RB_DEPTHCONTROL normalized_depth_control,
                uint32_t normalized_color_mask, const Shader& vertex_shader) override;
  
 +  // The colour target of the draw being recorded, in the render target state once the barriers are submitted.
 +  ID3D12Resource* GetBoundColor(D3D12_CPU_DESCRIPTOR_HANDLE& rtv, DXGI_FORMAT& format) const;
++  // For one draw: another picture in place of the first color target, with the same depth.
++  void BindInsteadOfColor(D3D12_CPU_DESCRIPTOR_HANDLE rtv);
 +
    void InvalidateCommandListRenderTargets() {
      are_current_command_list_render_targets_valid_ = false;
    }
+diff --git a/src/filesystem/devices/host_path_entry.cpp b/src/filesystem/devices/host_path_entry.cpp
+index 66504008..23e7af13 100644
+--- a/src/filesystem/devices/host_path_entry.cpp
++++ b/src/filesystem/devices/host_path_entry.cpp
+@@ -9,6 +9,8 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <atomic>
++
+ #include <rex/filesystem/devices/host_path_entry.h>
+ #include <rex/filesystem/devices/host_path_file.h>
+ 
+@@ -50,6 +52,12 @@ HostPathEntry* HostPathEntry::Create(Device* device, Entry* parent,
+   return entry;
+ }
+ 
++static std::atomic<void (*)(const std::filesystem::path&)> file_opened{nullptr};
++void FileReadFromStart(const std::filesystem::path& path) {
++  if (const auto opened = file_opened.load(std::memory_order_acquire)) opened(path);
++}
++void NotifyFileOpened(void (*opened)(const std::filesystem::path& path)) { file_opened.store(opened, std::memory_order_release); }
++
+ X_STATUS HostPathEntry::Open(uint32_t desired_access, File** out_file) {
+   if (is_read_only() &&
+       (desired_access & (FileAccess::kFileWriteData | FileAccess::kFileAppendData))) {
+diff --git a/src/filesystem/devices/host_path_file.cpp b/src/filesystem/devices/host_path_file.cpp
+index 4c57a185..9ca857dc 100644
+--- a/src/filesystem/devices/host_path_file.cpp
++++ b/src/filesystem/devices/host_path_file.cpp
+@@ -26,6 +26,7 @@ void HostPathFile::Destroy() {
+ 
+ X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
+                                 size_t* out_bytes_read) {
++  if (!byte_offset) FileReadFromStart(static_cast<HostPathEntry*>(entry_)->host_path());
+   if (!(file_access_ & (FileAccess::kGenericRead | FileAccess::kFileReadData))) {
+     return X_STATUS_ACCESS_DENIED;
+   }
 diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
-index 31fc3624..d5017fac 100644
+index a982eac2..550ed460 100644
 --- a/src/graphics/CMakeLists.txt
 +++ b/src/graphics/CMakeLists.txt
-@@ -86,6 +86,7 @@ if(REXGLUE_USE_D3D12)
+@@ -88,6 +88,9 @@ if(REXGLUE_USE_D3D12)
          d3d12/gowj_dlss.cpp
          d3d12/gowj_upscale.cpp
          d3d12/gowj_motion.cpp
++        d3d12/gowj_path.cpp
 +        d3d12/gowj_rays.cpp
++        d3d12/gowj_denoise.cpp
          d3d12/gowj_warp.cpp
          d3d12/gowj_framegen.cpp
          d3d12/gowj_dlssg.cpp
+@@ -177,6 +180,17 @@ else()
+     message(STATUS "XeSS support: OFF")
+ endif()
+ 
++# Optional NRD support for path tracing: a static library built from the public NVIDIA-RTX/NRD repository.
++set(GOWJ_NRD "${REXGLUE_ROOT}/../nrd" CACHE PATH "NRD folder with Include and _Bin/NRD.lib")
++if(WIN32 AND EXISTS "${GOWJ_NRD}/_Bin/NRD.lib")
++    target_include_directories(rexgpu-xenos PRIVATE "${GOWJ_NRD}/Include")
++    target_link_libraries(rexgpu-xenos PRIVATE "${GOWJ_NRD}/_Bin/NRD.lib" "${GOWJ_NRD}/_Bin/ShaderMakeBlob.lib")
++    target_compile_definitions(rexgpu-xenos PRIVATE GOWJ_HAS_NRD=1)
++    message(STATUS "NRD support: ON (${GOWJ_NRD})")
++else()
++    message(STATUS "NRD support: OFF")
++endif()
++
+ # Optional NVIDIA DLSS (NGX) support: headers and import library come from the public NVIDIA/DLSS
+ # repository checked out next to this tree. Nothing from NVIDIA ends up in the source tree.
+ set(GOWJ_DLSS_SDK "${REXGLUE_ROOT}/../dlss-sdk" CACHE PATH "NVIDIA DLSS SDK folder")
 diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
-index e1eb38c8..677603c9 100644
+index e1eb38c8..e5081b0d 100644
 --- a/src/graphics/d3d12/command_processor.cpp
 +++ b/src/graphics/d3d12/command_processor.cpp
-@@ -21,6 +21,7 @@
+@@ -21,6 +21,8 @@
  #include <rex/perf/counter.h>
  #include <rex/graphics/d3d12/command_processor.h>
  #include <rex/graphics/d3d12/gowj_motion.h>
++#include <rex/graphics/d3d12/gowj_path.h>
 +#include <rex/graphics/d3d12/gowj_rays.h>
  #include <rex/graphics/d3d12/gowj_temporal.h>
  #include <rex/graphics/d3d12/gowj_trace.h>
  #include <cstdlib>
-@@ -2434,6 +2435,13 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type, uint32_
+@@ -600,6 +602,32 @@ void D3D12CommandProcessor::ReleaseViewBindlessDescriptorImmediately(uint32_t de
+   view_bindless_heap_free_.push_back(descriptor_index);
+ }
+ 
++uint32_t D3D12CommandProcessor::GowjWhiteTexture() {
++  if (gowj_white_view_ != UINT32_MAX) return gowj_white_view_;
++  const uint32_t view = RequestPersistentViewBindlessDescriptor();
++  if (view == UINT32_MAX) return uint32_t(SystemBindlessView::kNullTexture2DArray);
++  ID3D12Device* device = GetD3D12Provider().GetDevice();
++  D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
++  D3D12_RESOURCE_DESC desc = {};
++  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++  desc.Width = desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
++  desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++  desc.SampleDesc.Count = 1;
++  if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
++                                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
++                                             IID_PPV_ARGS(&gowj_white_))))
++    return uint32_t(SystemBindlessView::kNullTexture2DArray);
++  // What is in it does not matter: every channel reads as one.
++  D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
++  srv.Format = desc.Format;
++  srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
++  constexpr auto one = D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1;
++  srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(one, one, one, one);
++  srv.Texture2DArray.MipLevels = srv.Texture2DArray.ArraySize = 1;
++  device->CreateShaderResourceView(gowj_white_.Get(), &srv, GetD3D12Provider().OffsetViewDescriptor(view_bindless_heap_cpu_start_, view));
++  return gowj_white_view_ = view;
++}
++
+ bool D3D12CommandProcessor::RequestOneUseSingleViewDescriptors(
+     uint32_t count, ui::d3d12::util::DescriptorCpuGpuHandlePair* handles_out) {
+   assert_true(submission_open_);
+@@ -2434,6 +2462,13 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type, uint32_
    return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
  }
  
@@ -66,7 +189,7 @@ index e1eb38c8..677603c9 100644
  bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint32_t index_count,
                                        IndexBufferInfo* index_buffer_info,
                                        bool major_mode_explicit) {
-@@ -2510,7 +2518,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2510,7 +2545,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      for (uint32_t i = 0; i < 32; ++i) {
        if (!(used & (1u << i))) continue;
        xenos::xe_gpu_texture_fetch_t tf = regs.GetTextureFetch(i);
@@ -75,7 +198,7 @@ index e1eb38c8..677603c9 100644
                           uint32_t(tf.size_2d.width) + 1, uint32_t(tf.size_2d.height) + 1,
                           uint32_t(tf.format));
      }
-@@ -2518,10 +2526,13 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2518,10 +2553,13 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
          reinterpret_cast<const float*>(&regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X]));
      REXGPU_WARN(
          "DRAW f={} vs={:016X} ps={:016X} prim={} n={} rt0={:X}/f{} z={:X} edram_mode={} pitch={} "
@@ -91,7 +214,46 @@ index e1eb38c8..677603c9 100644
      // Post-process constants of the uber-post (camera blur) shaders: PS float constants c0..c33.
      uint64_t h = pixel_shader->ucode_data_hash();
      if (h == 0x0553EF2174B35836ull || h == 0x63E1C54E3C4C2596ull) {
-@@ -2882,6 +2893,73 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2718,6 +2756,38 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     }
+   }
+ 
++  const auto first_vertex_buffer = [&] {
++    for (uint32_t i = 0; i < rex::countof(vertex_shader->constant_register_map().vertex_fetch_bitmap); ++i) {
++      uint32_t first;
++      if (rex::bit_scan_forward(vertex_shader->constant_register_map().vertex_fetch_bitmap[i], &first))
++        return uint32_t(regs.GetVertexFetch(i * 32 + first).address);
++    }
++    return 0u;
++  };
++  // With path tracing the light of the level is traced later: here its surfaces only get their colours.
++  gowj::WithoutLight without_light(*register_file_, cbuffer_binding_float_vertex_.up_to_date, cbuffer_binding_float_pixel_.up_to_date,
++                                   cbuffer_binding_descriptor_indices_pixel_.up_to_date, gowj_white_texture_);
++  std::unique_ptr<gowj::WhiteVertices> white_vertices;
++  if (gowj::PathFrame() && pixel_shader && normalized_color_mask && !memexport_used && !gowj::RaysDone() && gowj::IsSceneSurface(regs) &&
++      !without_light.Apply(*vertex_shader, pixel_shader->ucode_data_hash(), gowj_glow_draw_,
++                           normalized_depth_control.z_write_enable && vertex_shader->constant_register_map().float_dynamic_addressing &&
++                               gowj::RaysColourComes(regs, primitive_processing_result.guest_index_base)) &&
++      (regs[XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF) == 0x0101 && !normalized_depth_control.z_write_enable && index_count > 36)
++    return true;  // a lamp of the game that lights a mesh once more
++  if (without_light.surrounded() && (regs[XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF) == 0x0101 && !normalized_depth_control.z_write_enable &&
++      vertex_shader->constant_register_map().float_dynamic_addressing && gowj::RaysHasColour(regs, primitive_processing_result.guest_index_base))
++    return true;
++  if (without_light.lit_vertices()) {
++    constexpr uint32_t kWhiteBytes = 1 << 19;
++    if (!gowj_white_vertices_) {
++      gowj_white_vertices_ = memory_->SystemHeapAlloc(kWhiteBytes, 0x1000, memory::kSystemHeapPhysical);
++      if (gowj_white_vertices_) std::memset(memory_->TranslateVirtual(gowj_white_vertices_), 0xFF, kWhiteBytes);
++    }
++    if (gowj_white_vertices_)
++      white_vertices = std::make_unique<gowj::WhiteVertices>(*register_file_, vertex_shader->vertex_bindings(),
++                                                             memory_->GetPhysicalAddress(gowj_white_vertices_), kWhiteBytes, cbuffer_binding_fetch_.up_to_date);
++  }
++
+   // Update system constants before uploading them.
+   // TODO(Triang3l): With ROV, pass the disabled render target mask for safety.
+   UpdateSystemConstantValues(memexport_used, primitive_polygonal,
+@@ -2882,6 +2952,78 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    SetPrimitiveTopology(primitive_topology);
    // Must not call anything that may change the primitive topology from now on!
  
@@ -129,14 +291,6 @@ index e1eb38c8..677603c9 100644
 +      }
 +    }
 +  }
-+  const auto first_vertex_buffer = [&] {
-+    for (uint32_t i = 0; i < rex::countof(constant_map_vertex.vertex_fetch_bitmap); ++i) {
-+      uint32_t first;
-+      if (rex::bit_scan_forward(constant_map_vertex.vertex_fetch_bitmap[i], &first))
-+        return uint32_t(regs.GetVertexFetch(i * 32 + first).address);
-+    }
-+    return 0u;
-+  };
 +  if (!normalized_color_mask && normalized_depth_control.z_write_enable && gowj::State().camera.valid && !gowj::RaysDone() &&
 +      regs.Get<reg::RB_SURFACE_INFO>().surface_pitch != gowj::State().scene_w && gowj::RaysEnabled(*this))
 +    gowj::RaysNoteCaster(first_vertex_buffer());
@@ -162,16 +316,31 @@ index e1eb38c8..677603c9 100644
 +    }
 +  }
 +
++  if (gowj_glow_draw_) {
++    gowj::RayTarget target;
++    D3D12_CPU_DESCRIPTOR_HANDLE glow;
++    if (!(target.color = render_target_cache_->GetBoundColor(target.rtv, target.format))) return true;
++    const auto ready = gowj::RaysGlowTarget(*this, target, glow);
++    if (ready == gowj::GlowTarget::kNone) return true;
++    if (ready == gowj::GlowTarget::kOpened) {
++      InvalidateAllBindings();
++      return IssueDraw(primitive_type, index_count, index_buffer_info, major_mode_explicit);
++    }
++    render_target_cache_->BindInsteadOfColor(glow);
++  }
++
    // Draw.
    if (primitive_processing_result.index_buffer_type ==
        PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
-@@ -2959,12 +3037,45 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2959,12 +3101,47 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      }
    }
  
 -  // The upscaler needs the motion of what moves by itself: remember the constants of the opaque scene draws.
 -  if (gowj_jitter_draw_ && pixel_shader && !memexport_used &&
 -      primitive_topology == D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST &&
++  if (gowj_glow_draw_) return true;
++
 +  // The upscaler needs the motion of what moves by itself, and ray tracing the triangles of everything solid.
 +  const bool solid_scene_draw =
 +      pixel_shader && !memexport_used && primitive_topology == D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST &&
@@ -216,7 +385,7 @@ index e1eb38c8..677603c9 100644
      motion.vs_binary = vertex_shader_translation->translated_binary().data();
      motion.vs_binary_size = vertex_shader_translation->translated_binary().size();
      motion.vs_hash = vertex_shader->ucode_data_hash();
-@@ -2977,19 +3088,75 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2977,22 +3154,115 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      motion.vertex_count = primitive_processing_result.host_draw_vertex_count;
      motion.indexed = primitive_processing_result.index_buffer_type != PrimitiveProcessor::ProcessedIndexBufferType::kNone;
      motion.geometry = primitive_processing_result.guest_index_base;
@@ -229,6 +398,7 @@ index e1eb38c8..677603c9 100644
 -      }
 -    }
 +    ray.vertex_buffer = first_vertex_buffer();
++    ray.indices = primitive_processing_result.guest_index_base;
 +    motion.geometry ^= uint64_t(ray.vertex_buffer) << 24;
      motion.viewport[0] = viewport_info.xy_offset[0];
      motion.viewport[1] = viewport_info.xy_offset[1];
@@ -241,6 +411,10 @@ index e1eb38c8..677603c9 100644
 +      std::memcpy(ray.ndc_offset, viewport_info.ndc_offset, sizeof ray.ndc_offset);
 +      const auto faces = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
 +      ray.sprites = primitive_topology == D3D_PRIMITIVE_TOPOLOGY_LINELIST_ADJ;
++      ray.unlit = without_light.unlit();
++      ray.blank = without_light.blank();
++      ray.skinned = vertex_shader->constant_register_map().float_dynamic_addressing;
++      ray.held_lamp = without_light.held_lamp();
 +      ray.two_sided = !faces.cull_front && !faces.cull_back;
 +      ray.front_clockwise = bool(faces.face) != bool(faces.cull_front);
 +      for (const auto& binding : pixel_shader->texture_bindings())
@@ -275,6 +449,34 @@ index e1eb38c8..677603c9 100644
 +          ray.textures[found++] = texture_cache_->GetActiveTextureResource(binding.fetch_constant, nullptr, nullptr);
 +          if (found == 2) break;
 +        }
++        if (ray.skinned && !ray_holes) {
++          // Characters mix many small patterns in, at coordinates of their own. The two largest pictures are the colours and the bumps.
++          uint32_t largest[2] = {};
++          for (const auto& binding : pixel_shader->texture_bindings()) {
++            const auto& at = binding.fetch_instr.operands[0];
++            if (binding.fetch_instr.dimension != xenos::FetchOpDimension::k2D || at.storage_source != InstructionStorageSource::kRegister ||
++                at.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute || at.storage_index >= 16 || !(interpolator_mask >> at.storage_index & 1) ||
++                rex::bit_count(binding.fetch_instr.result.GetUsedWriteMask()) < 3)
++              continue;
++            const uint32_t first = uint32_t(at.GetComponent(0));
++            if ((first != 0 && first != 2) || uint32_t(at.GetComponent(1)) != first + 1) continue;
++            const int coordinate = int(rex::bit_count(interpolator_mask & ((1u << at.storage_index) - 1)) * 2 + first / 2);
++            const auto fetch = regs.GetTextureFetch(binding.fetch_constant);
++            const uint32_t texels = (fetch.size_2d.width + 1) * (fetch.size_2d.height + 1);
++            ID3D12Resource* const texture = texture_cache_->GetActiveTextureResource(binding.fetch_constant, nullptr, nullptr);
++            if (texels > largest[0]) {
++              const bool same = largest[0] && coordinate == ray.coordinate;
++              largest[1] = same ? largest[0] : 0;
++              ray.textures[1] = same ? ray.textures[0] : nullptr;
++              largest[0] = texels;
++              ray.textures[0] = texture;
++              ray.coordinate = coordinate;
++            } else if (texels > largest[1] && coordinate == ray.coordinate && texture != ray.textures[0]) {
++              largest[1] = texels;
++              ray.textures[1] = texture;
++            }
++          }
++        }
 +        if (ray_holes && !ray.textures[0]) ray.coordinate = -1;
 +        if (ray_water && interpolator_mask) {
 +          // Its coordinates are worked out in the pixel shader, from the first one.
@@ -294,18 +496,36 @@ index e1eb38c8..677603c9 100644
 +          if (found < 2) ray.textures[1] = nullptr;
 +        }
 +      }
-+      ray.skinned = vertex_shader->constant_register_map().float_dynamic_addressing;
 +      rebind |= sparks ? gowj::RaysNoteSparks(*this, regs, ray) : gowj::RaysNoteDraw(*this, regs, ray);
 +    }
 +    if (rebind) {
        current_guest_pipeline_ = nullptr;  // replaying the callback forgets it: the next draw binds its own again
      }
    }
++  if (without_light.may_glow() && normalized_depth_control.z_write_enable && !gowj::RaysDone() && gowj::RaysMayGlow()) {
++    gowj_glow_draw_ = true;
++    IssueDraw(primitive_type, index_count, index_buffer_info, major_mode_explicit);
++    gowj_glow_draw_ = false;
++  }
+ 
+   if (memexport_used) {
+     // Make sure this memexporting draw is ordered with other work using shared
+@@ -4978,8 +5248,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+       }
+       for (size_t i = 0; i < texture_count_pixel; ++i) {
+         const D3D12Shader::TextureBinding& texture = (*textures_pixel)[i];
++        const bool white = texture.fetch_constant - gowj_white_texture_ < 2;
+         descriptor_indices[texture.bindless_descriptor_index] =
+-            texture_cache_->GetActiveTextureBindlessSRVIndex(texture) -
++            (white ? GowjWhiteTexture() : texture_cache_->GetActiveTextureBindlessSRVIndex(texture)) -
+             uint32_t(SystemBindlessView::kUnboundedSRVsStart);
+       }
+       current_texture_layout_uid_pixel_ = texture_layout_uid_pixel;
 diff --git a/src/graphics/d3d12/render_target_cache.cpp b/src/graphics/d3d12/render_target_cache.cpp
-index 15ec724c..5e0cdec6 100644
+index 15ec724c..07ca56aa 100644
 --- a/src/graphics/d3d12/render_target_cache.cpp
 +++ b/src/graphics/d3d12/render_target_cache.cpp
-@@ -1120,6 +1120,15 @@ bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
+@@ -1120,6 +1120,23 @@ bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
    return true;
  }
  
@@ -316,6 +536,14 @@ index 15ec724c..5e0cdec6 100644
 +  rtv = target.descriptor_draw().GetHandle();
 +  format = GetColorDrawDXGIFormat(target.key().GetColorFormat());
 +  return target.resource();
++}
++
++void D3D12RenderTargetCache::BindInsteadOfColor(D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
++  const RenderTarget* depth = last_update_accumulated_render_targets()[0];
++  D3D12_CPU_DESCRIPTOR_HANDLE dsv = {};
++  if (depth) dsv = static_cast<const D3D12RenderTarget*>(depth)->descriptor_draw().GetHandle();
++  command_processor_.GetDeferredCommandList().D3DOMSetRenderTargets(1, &rtv, FALSE, depth ? &dsv : nullptr);
++  InvalidateCommandListRenderTargets();
 +}
 +
  void D3D12RenderTargetCache::WriteEdramRawSRVDescriptor(D3D12_CPU_DESCRIPTOR_HANDLE handle,

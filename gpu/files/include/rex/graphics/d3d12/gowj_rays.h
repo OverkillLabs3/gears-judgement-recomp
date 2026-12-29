@@ -16,12 +16,16 @@ struct RayDraw {
   float ndc_scale[3] = {}, ndc_offset[3] = {};  // what the translated shader does to the position at its end
   bool front_clockwise = false, two_sided = false;
   uint32_t vertex_buffer = 0;  // its address
+  uint32_t indices = 0;        // and that of its indices
   bool sprites = false;        // four corners each, else triangles
   int coordinate = -1;         // which output of the vertex shader places the textures: number * 2, + 1 for its last half
   ID3D12Resource* textures[2] = {};
   bool holes = false;          // the first texture tells where the mesh has holes, in this channel
   uint32_t channel = 0;
   bool glass = false;          // or water: drawn after the rays, there for those of the next frame
+  bool unlit = false;  // its material shines by itself and takes no light
+  bool blank = false;           // the game drew it without its colour
+  bool held_lamp = false;       // the game drew it with a lamp where the viewer is
   bool shiny = false;  // its material reads a picture of the surroundings
   bool skinned = false;                         // reads its constants through an address register
 };
@@ -32,10 +36,21 @@ struct RayTarget {
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 };
 
+// The picture for what moving things give off by themselves. kOpened: it was made ready, and everything has to be bound again.
+enum class GlowTarget { kNone, kReady, kOpened };
+// Whether the thing that was just drawn has to be drawn there.
+bool RaysMayGlow();
+GlowTarget RaysGlowTarget(D3D12CommandProcessor& cp, const RayTarget& like, D3D12_CPU_DESCRIPTOR_HANDLE& rtv);
+
 // Whether rays are to be traced: switched on, and the card can.
 bool RaysEnabled(D3D12CommandProcessor& cp);
 // Called right after an opaque scene draw was recorded. True: the pipeline has to be bound again.
 bool RaysNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const RayDraw& ray);
+// The game adds the light from everywhere to a character in a draw of its own, which shows its colour too. True: it has its
+// colour already, and the draw would only make it brighter.
+bool RaysHasColour(const RegisterFile& regs, uint32_t indices);
+// Whether this one was given its colour like that in the last frame, so that its first draw can go without.
+bool RaysColourComes(const RegisterFile& regs, uint32_t indices);
 // The game draws a thing into a shadow map, and later lays that shadow over the picture.
 void RaysNoteCaster(uint32_t vertex_buffer);
 // The game lays a shadow over the picture. True: it will be traced, and the draw is not needed.

@@ -11,7 +11,7 @@
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
-version=$(sed -n '1s/.*v\([0-9.]*\).*/\1/p' RELEASE_NOTES.md)
+version=$(sed -n '1s/.* v\{0,1\}\([0-9][0-9.]*\).*/\1/p' RELEASE_NOTES.md)
 jobs=$(getconf _NPROCESSORS_ONLN)
 package=1
 while [ $# -gt 0 ]; do

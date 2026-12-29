@@ -285,7 +285,8 @@ only knows ordinary brightness, so the highlights are extended from its picture,
 a comparison. It needs the Fast renderer and a card with hardware ray tracing (DirectX Raytracing 1.1): GeForce RTX, Radeon RX 6000,
 Intel Arc or newer. Nothing of it is made for one maker.
 
-The light of the game is baked into its levels, and that light stays the source. Rays are traced through the real triangles of the
+The light of the game is baked into its levels. With *Low*, *High* and *Ultra* that light stays the source; *Path traced* takes it out,
+see below. Rays are traced through the real triangles of the
 level, with their textures, bumps and holes, on the screen or not:
 
 - **Global illumination**: light bounces from surface to surface, takes on their colours and fills the shade. As many bounces as it takes.
@@ -300,27 +301,46 @@ level, with their textures, bumps and holes, on the screen or not:
 
 | Setting | Values | |
 |---|---|---|
-| `gowj_ray_quality` | `"low"`, `"high"`, `"ultra"` | a ray for every nine pixels, for every four, or four paths of up to three bounces for every four |
+| `gowj_ray_quality` | `"low"`, `"high"`, `"ultra"`, `"path"` | a ray for every nine pixels, for every four, or four paths of up to three bounces for every four; `"path"` is path tracing |
 | `gowj_ray_strength` | `0.25` to `2` | how strongly bounced light, reflections and fire show |
 | `gowj_ray_reflections` | `1`, `0` | reflections |
-| `gowj_ray_shadows` | `1`, `0` | shadows; `0` keeps the game's own |
+| `gowj_ray_shadows` | `1`, `0` | shadows; `0` keeps the game's own. Path tracing always traces them |
 | `gowj_ray_glass` | `1`, `0` | glass and water |
 | `gowj_ray_glow` | `1`, `0` | light from fire and shots |
+| `gowj_ray_denoiser` | `"nrd"`, `"own"` | what takes the noise out of path tracing |
 
-What it does not do: the sun and lamps of a level are part of its baked light, so their shadows on walls and floors stay the baked ones.
-Characters behind the camera are not mirrored, because the game does not draw them. The noise filter is this project's own and runs on
-every card; NVIDIA's Ray Reconstruction is not used.
+**F10** takes two pictures of the same moment, one without ray tracing and one with it, for comparing. They are PNG files in the folder
+`screenshots` next to the game.
+
+### Path tracing
+
+`gowj_ray_quality = "path"`, *Path traced* in the launcher and the menu. The painted light is taken out of the picture: every surface is
+drawn in its own colour only. All light is then worked out live, in every frame:
+
+- The lamps, the sun and the light of the sky are the ones the makers of the levels put there. They are read from the files of the level
+  while it loads, with their colour, reach, cone and what they are allowed to light.
+- Fire, explosions, muzzle flashes and signs light what is around them, as what they are at that moment.
+- Every one of them casts real shadows, of walls and pillars as well as of characters, and its light bounces from surface to surface.
+- The complete geometry of the level is read from its files too, so that walls outside of the view keep light out and throw it back.
+
+It looks close to the original but not the same: some corners are brighter, others darker. Until the lamps of a level are read, and where a level has none, the picture is the one of *High*.
+
+What *Low*, *High* and *Ultra* do not do: the sun and lamps of a level are part of its baked light, so their shadows on walls and floors
+stay the baked ones. What none of them does: characters behind the camera are not mirrored, because the game does not draw them. The noise of
+*Path traced* is taken out by NVIDIA's Real-Time Denoisers (NRD), which run on the cards of every maker; the other levels have a filter of
+their own.
 
 Measured on an RTX 5070 Ti in the hall of the museum, without frame generation:
 
 | | 4K drawn in full (DLAA) | 4K from 1440p (DLSS) |
 |---|---|---|
-| off | 123 fps | 159 fps |
-| low | 86 fps | 123 fps |
-| high | 68 fps | 111 fps |
-| ultra | 44 fps | 88 fps |
+| off | 115 fps | 140 fps |
+| low | 83 fps | 126 fps |
+| high | 69 fps | 119 fps |
+| ultra | 49 fps | 87 fps |
+| path | 58 fps | 98 fps |
 
-It needs about 0.8 GB of video memory more when the game draws at 1440p, and somewhat more than that at 4K.
+When the game draws at 1440p it needs about 0.9 GB of video memory more, and 1.3 GB with path tracing.
 
 ## Neural rendering (experimental)
 

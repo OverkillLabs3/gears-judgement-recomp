@@ -113,7 +113,7 @@ New-Item -ItemType Directory -Path "$pkg\config" | Out-Null
 Copy-Item config\gowj.default.toml "$pkg\config"
 # The licences of the libraries below ask for their text to travel with them.
 Copy-Item THIRD_PARTY_NOTICES.txt $pkg
-if (-not $Version -and (Get-Content RELEASE_NOTES.md -TotalCount 1) -match 'v([0-9.]+)') { $Version = $Matches[1] }
+if (-not $Version -and (Get-Content RELEASE_NOTES.md -TotalCount 1) -match '([0-9]+\.[0-9.]*[0-9])') { $Version = $Matches[1] }
 & launcher\shell\publish.ps1 -Out $pkg -Version $Version
 
 # The vendors' own signed libraries (put into out\gpu by build-gpu.ps1) sit next to the exe, where the game looks

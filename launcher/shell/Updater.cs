@@ -144,7 +144,7 @@ public sealed class Updater(GameConfig game, string api = "https://api.github.co
     }
 
     // Leftovers of an update: the old launcher is still in use while the new one starts. A folder that holds anything
-    // else is not ours and stays.
+    // else does not belong to the program and stays.
     public void CleanUp()
     {
         if (!Directory.Exists(Folder) || Directory.EnumerateFileSystemEntries(Folder).Any(e => Path.GetFileName(e) is not ("package.zip" or "new" or "old"))) return;

@@ -17,7 +17,7 @@
       </StackPanel>
       <StackPanel x:Name="Navigation" Grid.Row="1" VerticalAlignment="Center"/>
       <ScrollViewer x:Name="PageScroll" Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto" Focusable="False"/>
-      <Button x:Name="SupportButton" Grid.Row="2" Width="48" Height="38" Padding="0" Margin="16,0" HorizontalAlignment="Left" Background="Transparent" Click="SupportClick" ToolTip="Support us on Ko-fi" AutomationProperties.Name="Support us on Ko-fi">
+      <Button x:Name="SupportButton" Grid.Row="2" Width="48" Height="38" Padding="0" Margin="16,0" HorizontalAlignment="Left" Background="Transparent" Click="SupportClick" ToolTip="Support on Ko-fi" AutomationProperties.Name="Support on Ko-fi">
         <Canvas Width="23" Height="18">
           <Path Data="M17,3.4 H18 A3.6,3.6 0 0 1 18,10.6 H17" Stroke="#F2F2F4" StrokeThickness="2"/>
           <Path Data="M0,1 H18 V12 A5,5 0 0 1 13,17 H5 A5,5 0 0 1 0,12 Z" Fill="#F2F2F4"/>

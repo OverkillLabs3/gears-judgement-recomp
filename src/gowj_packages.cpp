@@ -177,6 +177,8 @@ bool Code(const uint8_t* s, size_t bytes, const uint8_t** out, size_t* size) {
 
 }  // namespace
 
+bool UnpackPackage(const Bytes& file, Bytes* plain) { return Unpack(file, plain); }
+
 bool ForEachShader(const Bytes& file, const std::function<void(const uint8_t*, size_t, bool pixel)>& code) {
   const auto container = [&](const uint8_t* s, size_t bytes) {
     const uint8_t* at;

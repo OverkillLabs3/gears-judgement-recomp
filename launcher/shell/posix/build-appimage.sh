@@ -35,7 +35,7 @@ printf '[Desktop Entry]\nType=Application\nName=%s\nExec=AppRun\nIcon=%s\nCatego
 cp "$here/icon.png" "$app/$id.png"
 ln -s "$id.png" "$app/.DirIcon"
 
-# Bundle what is neither ours nor a basic part of every desktop system.
+# Bundle what is neither part of the program nor a basic part of every desktop system.
 keep='^(ld-linux.*|libc|libm|libdl|libpthread|librt|libresolv|libutil|libvulkan|libGL.*|libEGL.*|libGLX.*|libdrm.*|libgbm|libX.*|libxcb.*|libxkbcommon.*|libwayland.*|libasound|libpulse.*|libpipewire.*|libdbus.*|libudev|libsystemd)\.so'
 find "$app/usr" -type f \( -name '*.so*' -o -perm -u+x \) -print0 | while IFS= read -r -d '' file; do
     LD_LIBRARY_PATH="$app/usr/lib" ldd "$file" 2>/dev/null || true

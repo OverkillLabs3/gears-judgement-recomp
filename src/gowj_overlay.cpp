@@ -11,6 +11,7 @@
 // launcher finds them.
 
 #include "gowj_overlay.h"
+#include "gowj_photo.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -198,6 +199,11 @@ void OverlaySetConfigPath(const std::filesystem::path& path) {
   g_config = path;
 }
 
+void OverlayNotice(const std::string& text) {
+  std::lock_guard lock(g_mu);
+  Notice(text);
+}
+
 bool OverlayMenuOpen() { return g_menu.load(std::memory_order_relaxed); }
 
 bool OverlayKey(VirtualKey key, bool down) {
@@ -208,6 +214,7 @@ bool OverlayKey(VirtualKey key, bool down) {
     case VirtualKey::kF9:  // the key of earlier versions
     case VirtualKey::kF7:
     case VirtualKey::kF8:
+    case VirtualKey::kF10:
     case VirtualKey::kF5:
     case VirtualKey::kF6: break;
     case VirtualKey::kEscape:
@@ -228,6 +235,10 @@ bool OverlayKey(VirtualKey key, bool down) {
     case VirtualKey::kEscape: g_menu = false; break;
     case VirtualKey::kF7: ToggleRayTracing(); break;
     case VirtualKey::kF8: ToggleLimit(); break;
+    case VirtualKey::kF10:
+      if (const char* why = NoRayTracing()) Notice(std::string("Ray tracing needs ") + why);
+      else PhotoStart();
+      break;
     case VirtualKey::kF5: StepSensitivity(-1); break;
     case VirtualKey::kF6: StepSensitivity(1); break;
     default:

@@ -173,7 +173,7 @@ bool Init(D3D12CommandProcessor& cp) {
   if (FAILED(dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&s.pipeline)))) return false;
   D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
   if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s.rtv)))) return false;
-  hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
   if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s.srv)))) return false;
   s.srv_step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   s.ok = true;
@@ -344,21 +344,10 @@ void EndStream(ID3D12GraphicsCommandList* list, void*) {
   Transition(list, s.counters.Get(), D3D12_RESOURCE_STATE_STREAM_OUT, D3D12_RESOURCE_STATE_COMMON);
 }
 
-MotionPass* MotionPrepare(D3D12CommandProcessor& cp, ID3D12Resource* mv, ID3D12Resource* depth, uint32_t width,
-                          uint32_t height, float jitter_x, float jitter_y) {
-  std::erase_if(s.passes, [&](const auto& p) { return cp.GetCompletedSubmission() >= p->submission; });
-  if (s.moving.empty()) return nullptr;
-#ifdef GOWJ_DEV_TOOLS
-  static uint32_t frames = 0;
-  if (frames++ % 600 == 0)
-    REXGPU_WARN("GOWJ motion: {} of {} draws moved, {} vertices", s.moving.size(), s.last.draws.size(), s.used / kStride / 2);
-#endif
+namespace {
+MotionPass* MakePass(D3D12CommandProcessor& cp, ID3D12Resource* mv, ID3D12Resource* depth, uint32_t width, uint32_t height, float jitter_x,
+                     float jitter_y) {
   auto pass = std::make_unique<MotionPass>();
-  pass->draws.swap(s.moving);
-  s.used = 0;
-  // The recordings of a list are read when it is replayed, at the latest at the end of the submission.
-  s.ring = (s.ring + 1) % 4;
-  s.recordings[s.ring].clear();
   pass->mv = mv;
   pass->width = width;
   pass->height = height;
@@ -366,7 +355,7 @@ MotionPass* MotionPrepare(D3D12CommandProcessor& cp, ID3D12Resource* mv, ID3D12R
   pass->jitter[0] = 2.0f * jitter_x / float(width);
   pass->jitter[1] = -2.0f * jitter_y / float(height);
   pass->submission = cp.GetCurrentSubmission();
-  const uint32_t slot = s.srv_slot++ % 8;
+  const uint32_t slot = s.srv_slot++ % 16;
   D3D12_SHADER_RESOURCE_VIEW_DESC d = {};
   d.Format = DXGI_FORMAT_R32_FLOAT;
   d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -381,10 +370,7 @@ MotionPass* MotionPrepare(D3D12CommandProcessor& cp, ID3D12Resource* mv, ID3D12R
   return s.passes.back().get();
 }
 
-void MotionRecord(ID3D12GraphicsCommandList* list, MotionPass* p) {
-  Transition(list, s.positions.Get(), D3D12_RESOURCE_STATE_STREAM_OUT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-  const D3D12_CPU_DESCRIPTOR_HANDLE rtv = s.rtv->GetCPUDescriptorHandleForHeapStart();
-  s.device->CreateRenderTargetView(p->mv, nullptr, rtv);
+void DrawMoving(ID3D12GraphicsCommandList* list, const MotionPass* p, D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
   list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
   const D3D12_VIEWPORT vp = {float(p->viewport[0]), float(p->viewport[1]), float(p->viewport[2]), float(p->viewport[3]), 0.0f, 1.0f};
   const D3D12_RECT rect = {0, 0, LONG(p->width), LONG(p->height)};
@@ -402,8 +388,57 @@ void MotionRecord(ID3D12GraphicsCommandList* list, MotionPass* p) {
     list->SetGraphicsRoot32BitConstants(0, 6, &c, 0);
     list->DrawInstanced(m.count, 1, 0, 0);
   }
+}
+}  // namespace
+
+MotionPass* MotionPrepare(D3D12CommandProcessor& cp, ID3D12Resource* mv, ID3D12Resource* depth, uint32_t width,
+                          uint32_t height, float jitter_x, float jitter_y) {
+  std::erase_if(s.passes, [&](const auto& p) { return cp.GetCompletedSubmission() >= p->submission; });
+  if (s.moving.empty()) return nullptr;
+#ifdef GOWJ_DEV_TOOLS
+  static uint32_t frames = 0;
+  if (frames++ % 600 == 0)
+    REXGPU_WARN("GOWJ motion: {} of {} draws moved, {} vertices", s.moving.size(), s.last.draws.size(), s.used / kStride / 2);
+#endif
+  MotionPass* pass = MakePass(cp, mv, depth, width, height, jitter_x, jitter_y);
+  pass->draws.swap(s.moving);
+  s.used = 0;
+  // The recordings of a list are read when it is replayed, at the latest at the end of the submission.
+  s.ring = (s.ring + 1) % 4;
+  s.recordings[s.ring].clear();
+  return pass;
+}
+
+MotionPass* MotionPrepareEarly(D3D12CommandProcessor& cp, ID3D12Resource* mv, ID3D12Resource* depth, uint32_t width, uint32_t height, float jitter_x,
+                               float jitter_y) {
+  if (!s.ok) return nullptr;
+  MotionPass* pass = MakePass(cp, mv, depth, width, height, jitter_x, jitter_y);
+  pass->draws = s.moving;
+  return pass;
+}
+
+void MotionRecord(ID3D12GraphicsCommandList* list, MotionPass* p) {
+  Transition(list, s.positions.Get(), D3D12_RESOURCE_STATE_STREAM_OUT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  const D3D12_CPU_DESCRIPTOR_HANDLE rtv = s.rtv->GetCPUDescriptorHandleForHeapStart();
+  s.device->CreateRenderTargetView(p->mv, nullptr, rtv);
+  DrawMoving(list, p, rtv);
   Transition(list, s.positions.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
   Transition(list, s.counters.Get(), D3D12_RESOURCE_STATE_STREAM_OUT, D3D12_RESOURCE_STATE_COMMON);
+}
+
+void MotionRecordEarly(ID3D12GraphicsCommandList* list, MotionPass* p) {
+  constexpr D3D12_RESOURCE_STATES kReadable = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  Transition(list, p->mv, kReadable, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  const D3D12_CPU_DESCRIPTOR_HANDLE rtv = s.rtv->GetCPUDescriptorHandleForHeapStart();
+  s.device->CreateRenderTargetView(p->mv, nullptr, rtv);
+  const float none[4] = {kMotionNone, kMotionNone, 0, 0};
+  list->ClearRenderTargetView(rtv, none, 0, nullptr);
+  if (!p->draws.empty()) {
+    Transition(list, s.positions.Get(), D3D12_RESOURCE_STATE_STREAM_OUT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    DrawMoving(list, p, rtv);
+    Transition(list, s.positions.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_STREAM_OUT);
+  }
+  Transition(list, p->mv, D3D12_RESOURCE_STATE_RENDER_TARGET, kReadable);
 }
 
 // A frame that ended without an upscale leaves nothing behind.

@@ -6,7 +6,7 @@
   The stock ReXGlue SDK plugin does not know about upscalers. This script
     1. clones the ReXGlue SDK at the version this project is built against,
     2. applies gpu\patches\*.patch and copies gpu\files\ into it,
-    3. fetches the public NVIDIA DLSS, AMD FidelityFX and Intel XeSS SDKs,
+    3. fetches the public NVIDIA DLSS, AMD FidelityFX and Intel XeSS SDKs, and builds NRD, the denoiser of path tracing,
     4. builds rexruntime.dll and rexgpu-xenos.dll into out\gpu\, together with the vendors' own signed
        DLSS, FSR, XeSS and XeLL libraries.
   scripts\build.ps1 then picks them up automatically. Without them the game still builds
@@ -127,6 +127,21 @@ if (-not (Test-Path (Join-Path $xess 'bin\libxess.dll'))) {
     }
     Push-Location $xess
     try { Run 'sparse checkout' { git sparse-checkout set --no-cone /inc/ /bin/libxess.dll /bin/libxell.dll /LICENSE.txt } } finally { Pop-Location }
+}
+$nrd = Join-Path $work 'nrd'
+if (-not (Test-Path (Join-Path $nrd '_Bin\ShaderMakeBlob.lib'))) {
+    Step 'Building NRD (needs CMake 3.30 or newer)'
+    if (-not (Test-Path (Join-Path $nrd '.git'))) {
+        Run 'git clone NRD' { git -c advice.detachedHead=false clone --depth 1 --branch v4.18.0 https://github.com/NVIDIA-RTX/NRD.git $nrd }
+    }
+    $nrdBuild = Join-Path $nrd 'build'
+    Run 'cmake configure NRD' {
+        cmake -S $nrd -B $nrdBuild -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release `
+            '-DCMAKE_CXX_FLAGS=-march=x86-64-v2' -DNRD_STATIC_LIBRARY=ON -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF `
+            -DNRD_SUPPORTS_CHECKERBOARD=OFF -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF
+    }
+    Run 'cmake build NRD' { cmake --build $nrdBuild }
+    Copy-Item (Get-ChildItem $nrdBuild -Recurse -Filter ShaderMakeBlob.lib | Select-Object -First 1).FullName (Join-Path $nrd '_Bin')
 }
 
 # ---- build -------------------------------------------------------------------------------------

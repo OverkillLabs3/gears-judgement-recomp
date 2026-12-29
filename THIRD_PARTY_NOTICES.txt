@@ -98,6 +98,10 @@ provided by NVIDIA Corporation. NVIDIA, GeForce RTX, DLSS and Reflex are tradema
 The Reflex calls use declarations from NVAPI (https://github.com/NVIDIA/nvapi), Copyright (c) NVIDIA CORPORATION &
 AFFILIATES, MIT License (text below).
 
+NVIDIA Real-Time Denoisers (NRD), compiled into rexgpu-xenos.dll: Copyright (c) NVIDIA Corporation. All rights reserved.
+Used under the NVIDIA RTX SDKs License, https://github.com/NVIDIA-RTX/NRD/blob/master/LICENSE.txt. This software contains
+source code provided by NVIDIA Corporation.
+
 AMD FidelityFX SDK (amd_fidelityfx_loader_dx12.dll, amd_fidelityfx_upscaler_dx12.dll,
 amd_fidelityfx_framegeneration_dx12.dll): Copyright (c) Advanced Micro Devices, Inc. All rights reserved. The signed
 libraries of https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, redistributed unmodified under its license.

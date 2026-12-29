@@ -102,8 +102,8 @@ gowj_hdr_peak = 0.0
 
 # Ray tracing: shading in corners, bounced light, reflections, shadows, and the light of fire, explosions and muzzle
 # flashes. Needs a card with hardware ray tracing (DirectX Raytracing 1.1). F7 switches it in the game.
-# gowj_ray_quality: "low", "high" or "ultra" (more rays and bounces). gowj_ray_strength: 0.25 to 2. The rest switches single parts
-# off with 0.
+# gowj_ray_quality: "low", "high", "ultra" (more rays and bounces) or "path": path tracing, where all light is worked out live
+# from the lamps of the level. gowj_ray_strength: 0.25 to 2. The rest switches single parts off with 0.
 gowj_ray_tracing = false
 gowj_ray_quality = "high"
 gowj_ray_strength = 1.0

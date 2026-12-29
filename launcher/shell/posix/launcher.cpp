@@ -413,7 +413,7 @@ struct Launcher {
         if (!game.support.empty()) {
             const ImVec2 at{o.x + S(16), o.y + S(h - 57)};
             if (Button("support", "", at, {48, 38}, IM_COL32(0, 0, 0, 0))) SDL_OpenURL(game.support.c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Support us on Ko-fi");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Support on Ko-fi");
             Cup({at.x + S(12), at.y + S(10)});
         }
 

@@ -34,6 +34,7 @@ struct ID3D12CommandQueue;
 extern "C" void GowjLatencyShown(ID3D12CommandQueue* queue);
 #endif
 #include "gowj_overlay.h"
+#include "gowj_photo.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -429,7 +430,7 @@ void Pass(Frame& fr, ID3D12PipelineState* pso, ID3D12Resource* target, UINT w, U
   l->DrawInstanced(3, 1, 0, 0);
 }
 
-// Render-target pass on one of our own textures (kept in PIXEL_SHADER_RESOURCE).
+// Render-target pass on one of the own textures (kept in PIXEL_SHADER_RESOURCE).
 void OwnPass(Frame& fr, ID3D12PipelineState* pso, Tex& t, D3D12_GPU_DESCRIPTOR_HANDLE table,
              const uint32_t* k, bool clear) {
   auto b = Transition(t.res.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -468,7 +469,7 @@ bool EndFrame(const Frame& fr) {
 std::atomic<int> g_making{0};  // frame generation: the most pictures there can be between two frames, 0 = off
 bool MakingUp() { return g_making.load() > 0; }
 
-// The plugin makes the pictures (DLSS or FSR), the timing is ours. They are made and presented on a queue of their own: on the game's queue a
+// The plugin makes the pictures (DLSS or FSR), the timing is done here. They are made and presented on a queue of their own: on the game's queue a
 // present would wait behind the drawing of the next frame, and all of them would come out at once. Only that queue may
 // touch the window's own images, so the game gets stand-ins for them (HookGetBuffer).
 //
@@ -739,14 +740,17 @@ void ToHdr(IDXGISwapChain* sc) {
   EndFrame(fr);
 }
 
-void DrawOverlay(IDXGISwapChain* sc) {
+void PhotoAndOverlay(IDXGISwapChain* sc) {
   ComPtr<ID3D12CommandQueue> queue;
   {
     std::lock_guard lock(g_queue_mu);
     queue = g_chain_queue;
   }
   ComPtr<IDXGISwapChain3> sc3;
-  if (queue && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) rex::glue::OverlayRender(sc3.Get(), queue.Get());
+  if (queue && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) {
+    rex::glue::PhotoPresent(sc3.Get(), queue.Get());
+    rex::glue::OverlayRender(sc3.Get(), queue.Get());
+  }
 }
 
 #ifdef GOWJ_DEV_TOOLS
@@ -1590,7 +1594,7 @@ HRESULT PresentMadeUp(IDXGISwapChain* sc, UINT sync, UINT flags) {
 using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 ResizeFn g_resize = nullptr;
 HRESULT STDMETHODCALLTYPE HookResize(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT format, UINT flags) {
-  if (MakingUp() && g_made.show.list) {  // our queue still holds the old back buffers
+  if (MakingUp() && g_made.show.list) {  // the queue still holds the old back buffers
     MadeIdle();
     g_made.stand_ins.clear();
   }
@@ -1600,7 +1604,7 @@ HRESULT STDMETHODCALLTYPE HookResize(IDXGISwapChain* sc, UINT n, UINT w, UINT h,
 HRESULT OurPresent(IDXGISwapChain* sc, UINT sync, UINT flags, PresentFn present) {
   if (flags & DXGI_PRESENT_TEST) return present(sc, sync, flags);
   Apply(sc);
-  DrawOverlay(sc);
+  PhotoAndOverlay(sc);
   ToHdr(sc);
 #ifdef GOWJ_DEV_TOOLS
   InjectInput(sc);
@@ -1626,7 +1630,7 @@ HRESULT STDMETHODCALLTYPE HookPresent1Chain(IDXGISwapChain1* sc, UINT sync, UINT
   NoteHookEntered("Present1");
   if (!(flags & DXGI_PRESENT_TEST)) {
     Apply(sc);
-    DrawOverlay(sc);
+    PhotoAndOverlay(sc);
   ToHdr(sc);
   }
 #ifdef GOWJ_DEV_TOOLS

@@ -1,11 +1,11 @@
 # Gears of War: Judgment for PC
 
-A native Windows build of **Gears of War: Judgment** (Xbox 360, People Can Fly, 2013), made by
-statically recompiling the original game code to x64 and running it on an emulated Xbox 360
+A native build of **Gears of War: Judgment** (Xbox 360, People Can Fly, 2013) for Windows, with experimental versions for
+Linux and macOS, made by statically recompiling the original game code and running it on an emulated Xbox 360
 graphics and system layer (the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk)).
 
 It is not an emulator running the game code: the game's PowerPC program is translated to C++ ahead of
-time and compiled into a normal Windows executable. On top of that this project adds
+time and compiled into a normal program. On top of that this project adds
 a keyboard and mouse scheme with proper mouse look, an unlockable frame rate, SMAA and FSR
 image processing, automatic quality selection and a number of fixes. See [docs/FEATURES.md](docs/FEATURES.md).
 
@@ -51,6 +51,9 @@ that work at once.
 
 ### Linux
 
+> **Experimental.** Tested on one computer. Crashes, wrong graphics and low frame rates are possible, and other graphics cards and
+> distributions may not work at all.
+
 The same launcher and game in one file, `GearsOfWarJudgment-<version>-x86_64.AppImage`. Make it executable, start it, choose
 your game folder and press **Play**.
 
@@ -64,6 +67,9 @@ your game folder and press **Play**.
   versions, frame generation, HDR and ray tracing are only in the Windows version.
 
 ### macOS
+
+> **Experimental.** Tested on one MacBook Air M1. Crashes, wrong graphics and low frame rates are possible, and other Macs may not
+> work at all.
 
 For Apple silicon with macOS 13.3 or newer: `GearsOfWarJudgment-<version>-macos.dmg`. Open it, drag the app into your
 Applications folder, start it, choose your game folder and press **Play**.
@@ -88,7 +94,7 @@ Applications folder, start it, choose your game folder and press **Play**.
 | **Frame generation** | DLSS 2x, 3x and 4x on GeForce RTX, FSR on every card, timed to the game's own motion and the refresh rate. |
 | **Reflex, Anti-Lag 2, XeLL** | 13.5 ms from input to finished picture instead of 44 ms at 60 FPS. |
 | **HDR** | Fire, sparks and lamps use the brightness of an HDR screen. |
-| **Ray tracing** | Global illumination, reflections, shadows, ambient occlusion, glass and water, and rooms lit by fire and gunshots, on any card with hardware ray tracing. **F7** compares. |
+| **Ray tracing** | Global illumination, reflections, shadows, ambient occlusion, glass and water, and rooms lit by fire and gunshots, on any card with hardware ray tracing. *Path traced* works out all light live, without the painted light of the levels. **F7** compares. |
 | **Neural rendering** | Experimental DLSS 5, with your own NVIDIA file. |
 | **SMAA + FSR 1** | For integrated graphics, or when the upscaler is off. |
 | **Lighter Low level** | Only on the **Low** quality level, the engine's heaviest effects (dynamic lights and shadows, decals, bloom, depth of field, ambient occlusion and similar) are turned off to help weak graphics cards and handhelds. Medium and High are never touched, and the game folder is not modified. It can be switched off in the launcher. |
@@ -129,7 +135,7 @@ as you use them.
 Every one of these can be changed in the launcher (the **Controls** page: click an
 action, then press the new key or mouse button; right-click adds a second key) or by hand in
 `config/gowj.toml`, for example `bind_reload = "R,ThumbMouseButton"`. The list of setting names is
-in the file's Controls section. **Insert** (menu), **F12** (overlay), **F7** (ray tracing), **F8** (frame limit), **F5** and **F6**
+in the file's Controls section. **Insert** (menu), **F12** (overlay), **F7** (ray tracing), **F10** (two pictures, without and with ray tracing), **F8** (frame limit), **F5** and **F6**
 (mouse sensitivity) and **F1** (release the mouse) are taken. A key can only do one thing: a key used elsewhere moves to the
 action you give it.
 
@@ -154,11 +160,12 @@ keyboard, controller or playstation).
 - **Small hitches in busy scenes**, about one frame in 200.
 - **Single-player campaign only.** Multiplayer and Xbox Live features are not available.
 - **Menus have no mouse cursor.** The game was not designed for one; the mouse moves the selection.
-- Thin, distant geometry (antennas, wires) can shimmer, because there is no temporal anti-aliasing.
+- Thin, distant geometry (antennas, wires) can shimmer without DLSS, FSR or XeSS.
+- **Path tracing is heavy.** Scenes with many fires cost the most: the burning square of the convoy ran at about 60 fps
+  instead of 90 at 4K from 720p, with drops to about 40 (RTX 5070 Ti). *High* costs less, and **F7** switches it off.
 - The game renders at 720p by default. 1440p and 4K need a fast graphics card. *Renderer: Fast* roughly halves their cost. Unlocked, one scene of the first mission ran at 114 fps in 720p, 96 in 1440p and 71 in 4K with it (RTX 5070 Ti).
 - FSR 4, Anti-Lag 2, XeLL and XeSS on Intel cards are built in but were never run on such a card; the development PC has an RTX 5070 Ti.
-- Upscalers, frame generation, HDR and low latency are Windows only.
-- Windows only.
+- Upscalers other than FSR 1, frame generation, HDR, low latency and ray tracing are only in the Windows version.
 
 ## Building from source
 
@@ -174,7 +181,7 @@ from your `default.xex` and is not part of this repository.
 ## Reporting problems
 
 Open an issue and attach the newest file from the `logs` folder next to the program (and
-`gowj_crash.log` if there is one). Say which graphics card and Windows version you use.
+`gowj_crash.log` if there is one). Say which graphics card and system you use.
 
 ## License
 

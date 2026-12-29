@@ -46,6 +46,11 @@ struct MotionPass;
 MotionPass* MotionPrepare(D3D12CommandProcessor& cp, ID3D12Resource* mv, ID3D12Resource* depth, uint32_t width,
                           uint32_t height, float jitter_x, float jitter_y);
 void MotionRecord(ID3D12GraphicsCommandList* list, MotionPass* pass);
+// The same for ray tracing, before the upscaler asks: what does not move by itself is kMotionNone. The picture rests readable.
+constexpr float kMotionNone = 1e4f;
+MotionPass* MotionPrepareEarly(D3D12CommandProcessor& cp, ID3D12Resource* mv, ID3D12Resource* depth, uint32_t width, uint32_t height, float jitter_x,
+                               float jitter_y);
+void MotionRecordEarly(ID3D12GraphicsCommandList* list, MotionPass* pass);
 
 }  // namespace gowj
 }  // namespace rex::graphics::d3d12

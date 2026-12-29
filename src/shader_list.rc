@@ -1,2 +1,4 @@
 // made by tools/build_shader_list.py
 SHADERLIST RCDATA "shader_list.bin"
+// made by tools/build_light_slots.py
+LIGHTSLOTS RCDATA "light_slots.bin"

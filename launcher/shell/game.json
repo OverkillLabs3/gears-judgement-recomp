@@ -749,7 +749,7 @@
       {
        "Id": "rayquality",
        "Label": "Quality",
-       "Hint": "Low costs about half of High. Ultra follows four light paths of up to three bounces where High follows one, and costs about twice as much.",
+       "Hint": "Low costs about half of High. Ultra follows four light paths where High follows one, and costs about twice as much. Path traced takes the painted light out of the game and works out all light live from the lamps, sun, sky and fire of the level.",
        "Kind": "choice",
        "Default": 1,
        "Options": [
@@ -769,6 +769,12 @@
          "Text": "Ultra",
          "Set": {
           "gowj_ray_quality": "\"ultra\""
+         }
+        },
+        {
+         "Text": "Path traced",
+         "Set": {
+          "gowj_ray_quality": "\"path\""
          }
         }
        ],
@@ -834,7 +840,7 @@
          }
         }
        ],
-       "Show": "rays=1",
+       "Show": "rays=1;rayquality=0,1,2",
        "WindowsOnly": true
       },
       {

@@ -17,9 +17,16 @@
 #include <unordered_map>
 #include <vector>
 
+#include <array>
+
+#include <xxhash.h>
+
 #include <rex/cvar.h>
 #include <rex/graphics/d3d12/command_processor.h>
 #include <rex/graphics/d3d12/deferred_command_list.h>
+#include <rex/graphics/d3d12/gowj_denoise.h>
+#include <rex/graphics/d3d12/gowj_motion.h>
+#include <rex/graphics/d3d12/gowj_path.h>
 #include <rex/graphics/d3d12/gowj_temporal.h>
 #include <rex/graphics/register_file.h>
 #include <rex/logging.h>
@@ -27,7 +34,8 @@
 #include "gowj_rays_shaders.h"
 
 REXCVAR_DEFINE_BOOL(gowj_ray_tracing, false, "gfx", "Ray traced light (needs a card with DirectX Raytracing 1.1)");
-REXCVAR_DEFINE_STRING(gowj_ray_quality, "high", "gfx", "Ray tracing quality: low, high, or ultra (several paths of several bounces for each pixel)").allowed({"low", "high", "ultra"});
+REXCVAR_DEFINE_STRING(gowj_ray_quality, "high", "gfx", "Ray tracing quality: low, high, ultra (several paths of several bounces), or path (all light traced, none baked)").allowed({"low", "high", "ultra", "path"});
+REXCVAR_DEFINE_STRING(gowj_ray_denoiser, "nrd", "gfx", "What smooths the light of path tracing: nrd (every card) or own").allowed({"nrd", "own"});
 REXCVAR_DEFINE_DOUBLE(gowj_ray_strength, 1.0, "gfx", "How strongly bounced light, reflections and fire show, 0.25 to 2").range(0.25, 2.0);
 REXCVAR_DEFINE_STRING(gowj_ray_status, "", "gfx", "What ray tracing is doing (set by the renderer)");
 REXCVAR_DEFINE_DOUBLE(gowj_ray_reach, 220.0, "gfx", "How far away a thing can shade a surface or colour it, in units of the game");
@@ -52,16 +60,19 @@ constexpr uint64_t kMovingPositions = 32ull << 20;    // of one frame
 constexpr uint64_t kStandingTrees = 224ull << 20;
 constexpr uint64_t kMovingTrees = 64ull << 20;
 constexpr uint64_t kScratch = 48ull << 20;
-constexpr uint32_t kMaxInstances = 8192;
+constexpr uint32_t kMaxInstances = 16384;
 constexpr uint32_t kTallyBytes = 64 + kMaxInstances * 8;
 constexpr uint32_t kMaxDraws = 2048;  // recorded per frame
-constexpr uint32_t kZeroBytes = 128 << 10;
+constexpr uint32_t kZeroBytes = 256 << 10;
+// What stands in the level, from its files.
+constexpr uint64_t kLevelCorners = 128ull << 20, kLevelTrees = 224ull << 20;
+constexpr uint32_t kMaxPlaced = 65536, kLevelTriangles = 40000;  // the second: built in one frame
 constexpr uint32_t kSparkVertices = 16384, kGlowVertices = 49152, kSparkDraws = 256;
 constexpr uint32_t kSlots = 6;        // frames whose uploads may still be in use
 constexpr uint32_t kStandstill = 3;   // frames a mesh that was elsewhere before has to stay before it is kept
 constexpr uint32_t kKeptPerFrame = 32, kKeptVertices = 150000;  // so that a new room does not cost a whole frame
 constexpr uint32_t kFirstPlaceRow = 7, kPlaceRows = 7;  // c7..c13 put a mesh into the world
-constexpr uint32_t kRead = 17, kWritten = 2, kTableSize = kRead + kWritten, kTables = 40;
+constexpr uint32_t kRead = 18, kWritten = 3, kTableSize = kRead + kWritten, kTables = 48;
 constexpr uint32_t kTextures = 4096;  // of materials, behind the tables in the descriptor heap
 constexpr uint32_t kSoftenings = 5;
 constexpr uint64_t kMemoryBytes = 8ull << 19;
@@ -94,10 +105,13 @@ struct Constants {
   float mirror_strength;
   float shadow_strength, glow_strength;
   uint32_t shadow_count, spark_count;
-  float unused;
+  uint32_t path;
   uint32_t cell, world;
   uint32_t glow_count, samples, glass_count;
   float seconds;
+  uint32_t smoothed;
+  float shaken[2];
+  uint32_t moves;
   Shadow shadows[kMaxShadows];
 };
 static_assert(sizeof(Constants) % 16 == 0 && sizeof(Constants) < 4096);
@@ -105,7 +119,7 @@ static_assert(sizeof(Constants) % 16 == 0 && sizeof(Constants) < 4096);
 struct Instance {
   uint32_t first, kind, textures, channel;
 };
-enum Kind : uint32_t { kMoves = 1, kShines = 2, kTextured = 8, kHoles = 16, kIsGlass = 32 };
+enum Kind : uint32_t { kMoves = 1, kShines = 2, kTextured = 8, kHoles = 16, kIsGlass = 32, kUnlit = 64, kTwoSided = 128, kFromFile = 256, kPerson = 512, kBlank = 1024, kHeldLamp = 2048 };
 
 // Hands out pieces of a buffer.
 class Space {
@@ -147,6 +161,7 @@ class Space {
 };
 
 struct Mesh {
+  uint64_t who = 0;  // of a character, see Who
   uint64_t key = 0, serial = 0;
   float place[kPlaceRows][4] = {};
   float origin[3] = {};
@@ -156,9 +171,17 @@ struct Mesh {
   uint32_t sides = 0;  // instance flags
   uint32_t kind = 0, channel = 0;
   uint32_t pane = 0, pane_frame = 0;  // its number among the glass of a frame
+  uint32_t clean = 0, glow_drawn = 0;  // how often it was drawn apart and gave off nothing, and when last
+  bool glows = false;
   uint32_t order = 0;                 // when it was drawn in the last one
   ComPtr<ID3D12Resource> textures[2];
   uint64_t positions = 0, tree = 0, tree_size = 0;
+};
+
+// A character that got its colour from a draw of its own, see RaysHasColour.
+struct Coloured {
+  uint32_t indices;
+  float place[3];
 };
 
 struct Build {
@@ -166,7 +189,7 @@ struct Build {
   uint32_t vertices, stride;
   D3D12_GPU_VIRTUAL_ADDRESS tree;
   uint64_t scratch;
-  bool moving;
+  bool moving, level;
 };
 
 struct Recording {
@@ -183,14 +206,22 @@ struct Recording {
 struct Frame {
   std::vector<std::unique_ptr<Recording>> recordings;
   std::vector<Build> builds;
+  struct Copy {
+    ComPtr<ID3D12Resource> from;
+    ID3D12Resource* to;
+    uint64_t at, bytes;
+  };
+  std::vector<Copy> copies;
   uint32_t instances = 0, slot = 0;
   Constants constants = {};
   uint32_t current = 0;
   std::vector<ComPtr<ID3D12Resource>> retired;  // the pictures of another size
-  ComPtr<ID3D12Resource> depth, finished;
-  bool sparks_open = false;
+  ComPtr<ID3D12Resource> depth, finished, level;
+  bool sparks_open = false, apart_open = false;
   RayTarget target;
-  bool trace = false;
+  bool trace = false, elsewhere = false;
+  std::shared_ptr<Denoiser> denoiser;
+  MotionPass* moving = nullptr;
   uint32_t tables = 0;
   uint64_t submission = 0;
 };
@@ -201,7 +232,12 @@ struct {
   ComPtr<ID3D12Resource> positions, counters, zeros, standing, moving, scratch, scene, upload, tally, tally_read;
   uint8_t* mapped = nullptr;
   uint64_t slot_submission[kSlots] = {};
-  std::vector<std::pair<uint64_t, uint64_t>> slot_meshes[kSlots];  // key and serial number of the first instances
+  struct Shown {
+    uint64_t key, serial;
+    bool apart;  // it was drawn once more, for what it gives off itself
+  };
+  std::vector<Shown> slot_meshes[kSlots];  // the first instances
+  Mesh* noted = nullptr;                   // the mesh of the last draw
   ComPtr<ID3D12RootSignature> root;
   std::unordered_map<std::string, ComPtr<ID3D12PipelineState>> passes;
   ComPtr<ID3D12DescriptorHeap> heap;
@@ -209,7 +245,11 @@ struct {
   uint32_t table = 0;
   // Pictures of the frame at the size of the game's: two of each that is needed again in the next one.
   ComPtr<ID3D12Resource> guide[2], light[2], about[2], soft[2], soft_about[2], raw, raw_about, lit, shown, memory;
-  ComPtr<ID3D12Resource> mirror[2], gloss[2], soft_mirror, soft_gloss, direct[2], direct_about[2], soft_direct, soft_direct_about, material, after, panes, bent, copy;
+  ComPtr<ID3D12Resource> mirror[2], gloss[2], soft_mirror, soft_gloss, direct[2], direct_about[2], soft_direct, soft_direct_about, material, after, sent, panes, bent, copy;
+  ComPtr<ID3D12Resource> way[2], way_about[2], raw_way, soft_way[2], soft_way_about[2], bumpy, painted;  // of path tracing
+  std::shared_ptr<Denoiser> denoiser;  // and what it is told
+  ComPtr<ID3D12Resource> told_normal, told_depth, moved;
+  bool denoiser_failed = false;
   uint32_t width = 0, height = 0, cell = 0;
   uint32_t past = 0;         // which of the two is the last frame's
   uint32_t past_number = 0;  // the frame it is from
@@ -236,12 +276,44 @@ struct {
   bool done = false, open = false;
   // Glowing sprites of the last frame.
   ComPtr<ID3D12Resource> sparks, spark_counters, lamps, finished;
+  // What moving things give off by themselves, for path tracing.
+  ComPtr<ID3D12Resource> apart;
+  ComPtr<ID3D12DescriptorHeap> apart_view;
+  DXGI_FORMAT apart_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  bool apart_open = false;
+  // The lamps of the level, for path tracing.
+  ComPtr<ID3D12Resource> level;
+  // Everything that stands in the level.
+  ComPtr<ID3D12Resource> level_corners, level_trees, level_placed;
+  struct Thing {
+    uint64_t corners, tree;
+    uint32_t vertices;
+    bool two_sided, built;
+  };
+  struct Stand {
+    uint32_t thing;
+    float rows[3][4], middle[3], radius;
+    bool gone;
+  };
+  std::vector<Thing> things;
+  std::vector<Stand> stands;
+  std::vector<uint32_t> near_stands;
+  float near_origin[3] = {};
+  bool near_stale = false;
+  uint64_t used_corners = 0, used_level_trees = 0;
+  size_t next_thing = 0;
+  std::vector<uint32_t> slot_stands[kSlots];
+  uint32_t slot_first_stand[kSlots] = {};
+  uint32_t last_path = 0;
+  float sky_origin[3] = {};  // where the sky was looked for
+  uint32_t sky_world = 0;
   bool sparks_open = false;
   uint32_t glow_vertices = 0;
   uint32_t spark_vertices = 0, spark_draws = 0;
   std::vector<std::unique_ptr<Recording>> spark_recordings;
   // Shadows of this frame.
   std::vector<Shadow> shadows, last_shadows;
+  std::vector<Coloured> coloured, coloured_last;  // in this frame and in the one before
   std::vector<std::pair<uint32_t, uint32_t>> casters;  // vertex buffer, number of the shadow it belongs to
   // Glass and water of this frame that were drawn and wait for what they mirror.
   uint32_t drawn[8] = {}, laid[8] = {}, expected[8] = {}, panes_drawn = 0;
@@ -352,18 +424,37 @@ ComPtr<ID3D12Resource> MakePicture(uint32_t w, uint32_t h, DXGI_FORMAT format) {
   return r;
 }
 
+// How far each pixel of what moves by itself went, drawn by gowj_motion.cpp.
+ComPtr<ID3D12Resource> MakeMoved(uint32_t w, uint32_t h) {
+  D3D12_HEAP_PROPERTIES hp = {};
+  hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC d = {};
+  d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  d.Width = w;
+  d.Height = h;
+  d.DepthOrArraySize = d.MipLevels = 1;
+  d.Format = DXGI_FORMAT_R16G16_FLOAT;
+  d.SampleDesc.Count = 1;
+  d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+  const D3D12_CLEAR_VALUE none = {d.Format, {kMotionNone, kMotionNone, 0, 0}};
+  ComPtr<ID3D12Resource> r;
+  s.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &none,
+                                    IID_PPV_ARGS(&r));
+  return r;
+}
+
 constexpr uint64_t kSlotBytes = kMaxInstances * (sizeof(D3D12_RAYTRACING_INSTANCE_DESC) + sizeof(Instance)) + 4096;
 uint64_t DescsAt(uint32_t slot) { return slot * kSlotBytes; }
 uint64_t InstancesAt(uint32_t slot) { return DescsAt(slot) + kMaxInstances * sizeof(D3D12_RAYTRACING_INSTANCE_DESC); }
 uint64_t ConstantsAt(uint32_t slot) { return InstancesAt(slot) + kMaxInstances * sizeof(Instance); }
 
 D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS TreeOf(uint64_t positions, uint32_t vertices, uint32_t stride, bool moving,
-                                                            D3D12_RAYTRACING_GEOMETRY_DESC& g) {
+                                                            D3D12_RAYTRACING_GEOMETRY_DESC& g, bool level = false) {
   g = {};
   g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
   g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
   g.Triangles.VertexCount = vertices;
-  g.Triangles.VertexBuffer = {s.positions->GetGPUVirtualAddress() + positions, stride};
+  g.Triangles.VertexBuffer = {(level ? s.level_corners : s.positions)->GetGPUVirtualAddress() + positions, stride};
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in = {};
   in.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
   in.Flags = moving ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
@@ -428,7 +519,7 @@ bool Init(D3D12CommandProcessor& cp) {
     return SUCCEEDED(hr);
   };
 #define PASS(name) pass(#name, g_rays_##name, sizeof g_rays_##name)
-  if (!PASS(look_up) || !PASS(remember) || !PASS(verify) || !PASS(shrink) || !PASS(surface) || !PASS(trace) || !PASS(gather) || !PASS(soften) ||
+  if (!PASS(follow_paths) || !PASS(keep_fires) || !PASS(bumps) || !PASS(hand_over) || !PASS(find_sky) || !PASS(send_on) || !PASS(remember) || !PASS(verify) || !PASS(shrink) || !PASS(surface) || !PASS(trace) || !PASS(gather) || !PASS(soften) ||
       !PASS(glass) || !PASS(find_scale) || !PASS(find_lamps) || !PASS(direct) || !PASS(gather_direct) || !PASS(mirror) || !PASS(gather_mirror) || !PASS(soften_mirror)) return false;
 #undef PASS
 
@@ -442,7 +533,7 @@ bool Init(D3D12CommandProcessor& cp) {
       !MakeBuffer(kMemoryBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, true, s.memory) ||
       !MakeBuffer((kSparkVertices + kGlowVertices) * kStride, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, false, s.sparks) ||
       !MakeBuffer(kSparkDraws * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, false, s.spark_counters) ||
-      !MakeBuffer(16 + 2048 * 32, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, true, s.lamps) ||
+      !MakeBuffer(16 + 2048 * 32 + 16 + 32 * 16 * 4 + 1024 * 64, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, true, s.lamps) ||
       !MakeBuffer(kScratch, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, true, s.scratch) ||
       !MakeBuffer(kSlotBytes * kSlots, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false, s.upload) ||
       !MakeBuffer(kTallyBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, true, s.tally) ||
@@ -584,8 +675,14 @@ void ReadClock(uint32_t slot, uint64_t frequency) {
   names.clear();
 }
 #define CLOCK(name) Clock(list, f.slot, name)
+#define MARK(name)                                                                        \
+  do {                                                                                    \
+    const std::wstring wide(name, name + std::strlen(name));                              \
+    list->SetMarker(0, wide.c_str(), UINT((wide.size() + 1) * sizeof(wchar_t)));           \
+  } while (0)
 #else
 #define CLOCK(name) (void)0
+#define MARK(name) (void)0
 #endif
 
 void Trees(ID3D12GraphicsCommandList* list, const Frame& f) {
@@ -594,6 +691,11 @@ void Trees(ID3D12GraphicsCommandList* list, const Frame& f) {
   Transition(list, s.positions.Get(), D3D12_RESOURCE_STATE_STREAM_OUT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   Transition(list, s.counters.Get(), D3D12_RESOURCE_STATE_STREAM_OUT, D3D12_RESOURCE_STATE_COMMON);
   if (f.trace) CLOCK("start");
+  for (const Frame::Copy& copy : f.copies) {
+    Transition(list, copy.to, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyBufferRegion(copy.to, copy.at, copy.from.Get(), 0, copy.bytes);
+    Transition(list, copy.to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+  }
   Written(list);  // the last frame's rays are done with the trees that are replaced
   uint64_t last = 0;
   for (const Build& b : f.builds) {
@@ -601,7 +703,7 @@ void Trees(ID3D12GraphicsCommandList* list, const Frame& f) {
     last = b.scratch;
     D3D12_RAYTRACING_GEOMETRY_DESC g;
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC d = {};
-    d.Inputs = TreeOf(b.positions, b.vertices, b.stride, b.moving, g);
+    d.Inputs = TreeOf(b.positions, b.vertices, b.stride, b.moving, g, b.level);
     d.DestAccelerationStructureData = b.tree;
     d.ScratchAccelerationStructureData = s.scratch->GetGPUVirtualAddress() + b.scratch;
     list4->BuildRaytracingAccelerationStructure(&d, 0, nullptr);
@@ -625,7 +727,7 @@ constexpr D3D12_RESOURCE_STATES kReadable = D3D12_RESOURCE_STATE_NON_PIXEL_SHADE
 // The pictures a pass reads, in the order of the shader's registers, and those it writes. All of them rest readable.
 struct Views {
   ID3D12Resource *depth = nullptr, *picture = nullptr, *guide = nullptr, *past_guide = nullptr, *lit = nullptr, *light = nullptr,
-                 *past_light = nullptr, *about = nullptr, *past_about = nullptr, *mirrored = nullptr, *gloss = nullptr, *direct = nullptr, *material = nullptr, *finished = nullptr, *after = nullptr, *panes = nullptr, *bent = nullptr;
+                 *past_light = nullptr, *about = nullptr, *past_about = nullptr, *mirrored = nullptr, *gloss = nullptr, *direct = nullptr, *material = nullptr, *finished = nullptr, *after = nullptr, *panes = nullptr, *bent = nullptr, *apart = nullptr;
   DXGI_FORMAT picture_format = kLightFormat;
 };
 
@@ -634,12 +736,13 @@ D3D12_GPU_DESCRIPTOR_HANDLE Bind(Frame& f, const Views& v, std::initializer_list
                {{v.depth, DXGI_FORMAT_R32_FLOAT}, {v.picture, v.picture_format}, {v.guide, kLightFormat}, {v.past_guide, kLightFormat}, {v.lit, kLitFormat},
                 {v.light, kLightFormat}, {v.past_light, kLightFormat}, {v.about, kAboutFormat}, {v.past_about, kAboutFormat},
                 {v.mirrored, kLightFormat}, {v.gloss, kAboutFormat}, {v.direct, kLightFormat}, {v.material, kLightFormat}, {v.finished, DXGI_FORMAT_R10G10B10A2_UNORM}, {v.after, kLitFormat},
-                {v.panes, kLightFormat}, {v.bent, kLightFormat}},
+                {v.panes, kLightFormat}, {v.bent, kLightFormat}, {v.apart, s.apart_format}},
                write);
 }
 
 void Pass(ID3D12GraphicsCommandList* list, Frame& f, const char* name, const Views& v,
           std::initializer_list<std::pair<ID3D12Resource*, DXGI_FORMAT>> write, uint32_t w, uint32_t h, uint32_t constant = 0) {
+  MARK(name);
   for (const auto& [r, format] : write) Transition(list, r, kReadable, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   list->SetPipelineState(s.passes[name].Get());
   list->SetComputeRoot32BitConstant(6, constant, 0);
@@ -651,13 +754,17 @@ void Pass(ID3D12GraphicsCommandList* list, Frame& f, const char* name, const Vie
 
 void Run(ID3D12GraphicsCommandList* list, void* user) {
   Frame& f = *static_cast<Frame*>(user);
+  MARK("trees");
   Trees(list, f);
+  MARK("lamps");
   if (f.trace) {
     const uint32_t w = f.constants.size[0], h = f.constants.size[1], hw = f.constants.ray_size[0], hh = f.constants.ray_size[1];
     const uint32_t view = f.constants.view;
     const D3D12_GPU_VIRTUAL_ADDRESS upload = s.upload->GetGPUVirtualAddress(), constants = upload + ConstantsAt(f.slot);
+    if (f.moving) MotionRecordEarly(list, f.moving);
     ID3D12DescriptorHeap* heaps[] = {s.heap.Get()};
     list->SetDescriptorHeaps(1, heaps);
+    const auto start = [&] {
     list->SetComputeRootSignature(s.root.Get());
     list->SetComputeRootConstantBufferView(0, constants);
     list->SetComputeRootShaderResourceView(1, s.scene->GetGPUVirtualAddress());
@@ -666,11 +773,20 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
     list->SetComputeRootUnorderedAccessView(4, s.tally->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(8, s.positions->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(5, s.memory->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(12, (f.level ? f.level : s.zeros)->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(13, (s.level_corners ? s.level_corners : s.zeros)->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(14, (s.level_placed ? s.level_placed : s.zeros)->GetGPUVirtualAddress());
     D3D12_GPU_DESCRIPTOR_HANDLE textures = s.heap->GetGPUDescriptorHandleForHeapStart();
     textures.ptr += uint64_t(kSlots * kTables * kTableSize) * s.step;
     list->SetComputeRootDescriptorTable(10, textures);
+    };
+    start();
     const uint32_t c = f.current, p = 1 - c;
     Views v;
+    if (f.apart_open) {
+      Transition(list, s.apart.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kReadable);
+      v.apart = s.apart.Get();
+    }
     v.depth = f.depth.Get();
     const uint32_t grid = view ? 2 : 8;
     Pass(list, f, "verify", v, {{s.shown.Get(), kLightFormat}}, (w + grid - 1) / grid, (h + grid - 1) / grid);
@@ -681,7 +797,7 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
       Transition(list, s.spark_counters.Get(), D3D12_RESOURCE_STATE_STREAM_OUT, D3D12_RESOURCE_STATE_COMMON);
     }
     if (f.sparks_open) list->SetComputeRootShaderResourceView(8, s.sparks->GetGPUVirtualAddress());
-    v.lit = s.lit.Get();  // still the last frame's
+    v.lit = f.constants.path ? s.after.Get() : s.lit.Get();  // still the last frame's
     v.finished = f.finished.Get();
     v.after = s.after.Get();
     list->SetComputeRootDescriptorTable(7, Bind(f, v, {}));
@@ -699,6 +815,19 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
       list->Dispatch((f.constants.glow_count / 3 + 63) / 64, 1, 1);
     }
     Written(list, s.lamps.Get());
+    if (f.constants.path) {
+      const auto fires = [&](uint32_t step, uint32_t groups) {
+        list->SetPipelineState(s.passes["keep_fires"].Get());
+        list->SetComputeRoot32BitConstant(6, step, 0);
+        list->Dispatch(groups, 1, 1);
+        Written(list, s.lamps.Get());
+      };
+      if (f.elsewhere) fires(3, 1024 / 64);
+      fires(0, 2048 / 64);
+      list->SetPipelineState(s.passes["keep_fires"].Get());
+      fires(1, 1024 / 64);
+      fires(2, 1024 / 64);
+    }
     list->SetComputeRootShaderResourceView(8, s.positions->GetGPUVirtualAddress());  // the sprites of this frame come next
     if (f.sparks_open) Transition(list, s.sparks.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     v.lit = nullptr;
@@ -711,20 +840,62 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
     v.picture = nullptr;
     v.picture_format = kLightFormat;
 
-    Pass(list, f, "surface", v, {{s.guide[c].Get(), kLightFormat}}, hw, hh);
+    Pass(list, f, "surface", v, {{s.guide[c].Get(), kLightFormat}, {s.material.Get(), kLightFormat}}, hw, hh);
     v.guide = s.guide[c].Get();
     v.past_guide = s.guide[p].Get();
-    v.lit = s.lit.Get();
-    Pass(list, f, "look_up", v, {{s.material.Get(), kLightFormat}}, hw, hh);
+    v.lit = f.constants.path ? s.sent.Get() : s.lit.Get();
     v.material = s.material.Get();
     v.after = s.after.Get();
-    Pass(list, f, "trace", v, {{s.raw.Get(), kLightFormat}, {s.raw_about.Get(), kAboutFormat}}, hw, hh);
+    if (f.constants.path) {
+      list->SetPipelineState(s.passes["find_sky"].Get());
+      list->SetComputeRoot32BitConstant(6, f.elsewhere, 0);
+      list->SetComputeRootDescriptorTable(7, Bind(f, v, {}));
+      list->Dispatch(1, 1, 1);
+      Written(list, s.lamps.Get());
+    }
+    if (f.constants.path)
+      Pass(list, f, "follow_paths", v, {{s.raw.Get(), kLightFormat}, {s.soft_direct.Get(), kLightFormat}, {s.raw_way.Get(), kLightFormat}}, hw, hh);
+    else
+      Pass(list, f, "trace", v, {{s.raw.Get(), kLightFormat}, {s.raw_about.Get(), kAboutFormat}}, hw, hh);
     Written(list, s.memory.Get());
     if (f.constants.glass_count) {
       Pass(list, f, "glass", v, {{s.panes.Get(), kLightFormat}, {s.bent.Get(), kLightFormat}}, hw, hh);
       v.panes = s.panes.Get();
       v.bent = s.bent.Get();
     }
+    if (f.denoiser) {
+      Views told = v;
+      told.about = s.moved.Get();
+      Pass(list, f, "hand_over", told, {{s.told_normal.Get(), DXGI_FORMAT_R10G10B10A2_UNORM}, {s.way[1].Get(), kLightFormat}, {s.told_depth.Get(), DXGI_FORMAT_R32_FLOAT}}, hw, hh);
+      DenoiseFrame d = {};
+      const auto camera = [](const Camera& from, DenoiseCamera& to) {
+        std::memcpy(to.eye, from.eye, sizeof to.eye);
+        std::memcpy(to.ray_x, from.ray_x, sizeof to.ray_x);
+        std::memcpy(to.ray_y, from.ray_y, sizeof to.ray_y);
+        std::memcpy(to.ray_0, from.ray_0, sizeof to.ray_0);
+      };
+      camera(f.constants.now, d.now);
+      camera(f.constants.has_past ? f.constants.before : f.constants.now, d.before);
+      if (f.constants.has_past) std::memcpy(d.travel, f.constants.travel, sizeof d.travel);
+      d.forget = !f.constants.has_past;
+      d.slot = f.slot;
+      d.motion = s.way[1].Get();
+      d.normal = s.told_normal.Get();
+      d.depth = s.told_depth.Get();
+      d.light = s.raw.Get();
+      d.way = s.raw_way.Get();
+      d.smooth_light = s.soft[0].Get();
+      d.smooth_way = s.soft_way[0].Get();
+      Denoise(list, *f.denoiser, d);
+      list->SetDescriptorHeaps(1, heaps);
+      start();
+      list->SetComputeRootUnorderedAccessView(9, s.lamps->GetGPUVirtualAddress());
+      CLOCK("denoise");
+      v.light = s.soft[0].Get();
+      v.about = s.raw_about.Get();
+      v.direct = s.soft_direct.Get();
+      Pass(list, f, "bumps", v, {{s.bumpy.Get(), DXGI_FORMAT_R10G10B10A2_UNORM}, {s.painted.Get(), kLitFormat}}, w, h);
+    } else {
     v.light = s.raw.Get();
     v.about = s.raw_about.Get();
     v.past_light = s.light[p].Get();
@@ -738,10 +909,27 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
       v.about = s.soft_about[i & 1].Get();
     }
 
+    if (f.constants.path) {
+      Views y = v;
+      y.light = s.raw_way.Get();
+      y.about = s.raw_about.Get();
+      y.past_light = s.way[p].Get();
+      y.past_about = s.way_about[p].Get();
+      Pass(list, f, "gather", y, {{s.way[c].Get(), kLightFormat}, {s.way_about[c].Get(), kAboutFormat}}, hw, hh);
+      y.light = s.way[c].Get();
+      y.about = s.way_about[c].Get();
+      for (uint32_t i = 0; i < kSoftenings; ++i) {
+        Pass(list, f, "soften", y, {{s.soft_way[i & 1].Get(), kLightFormat}, {s.soft_way_about[i & 1].Get(), kAboutFormat}}, hw, hh, 1u << i);
+        y.light = s.soft_way[i & 1].Get();
+        y.about = s.soft_way_about[i & 1].Get();
+      }
+      Pass(list, f, "bumps", y, {{s.bumpy.Get(), DXGI_FORMAT_R10G10B10A2_UNORM}, {s.painted.Get(), kLitFormat}}, w, h);
+    }
+
     Views m = v;
     m.light = m.about = m.past_light = m.past_about = nullptr;
-    Pass(list, f, "direct", m, {{s.raw.Get(), kLightFormat}, {s.raw_about.Get(), kAboutFormat}}, hw, hh);
-    m.light = s.raw.Get();
+    if (!f.constants.path) Pass(list, f, "direct", m, {{s.raw.Get(), kLightFormat}, {s.raw_about.Get(), kAboutFormat}}, hw, hh);
+    m.light = f.constants.path ? s.soft_direct.Get() : s.raw.Get();
     m.about = s.raw_about.Get();
     m.past_light = s.direct[p].Get();
     m.past_about = s.direct_about[p].Get();
@@ -755,6 +943,8 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
       m.about = swap[i & 1][1];
     }
     v.direct = m.light;
+    }
+    Views m = v;
     m.light = m.about = m.past_light = m.past_about = nullptr;
     if (f.constants.mirror_strength > 0) {
       Pass(list, f, "mirror", m, {{s.raw.Get(), kLightFormat}, {s.raw_about.Get(), kAboutFormat}}, hw, hh);
@@ -774,7 +964,7 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
     }
 
     v.picture = s.shown.Get();
-    if (f.constants.glass_count && view != 1 && view != 2) {
+    if ((f.constants.glass_count || f.constants.path) && view != 1 && view != 2) {
       Transition(list, f.target.color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
       Transition(list, s.copy.Get(), kReadable, D3D12_RESOURCE_STATE_COPY_DEST);
       const D3D12_TEXTURE_COPY_LOCATION to = {s.copy.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, from = {f.target.color, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
@@ -784,7 +974,16 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
       Transition(list, f.target.color, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
       v.picture = s.copy.Get();
     }
+    if (f.constants.path && view != 1 && view != 2) {
+      v.lit = s.painted.Get();
+      v.finished = s.bumpy.Get();
+      if (f.denoiser) v.past_light = s.raw_way.Get();
+      Pass(list, f, "send_on", v, {{s.sent.Get(), kLitFormat}}, (w + 3) / 4, (h + 3) / 4);
+      v.past_light = s.soft_way[(kSoftenings - 1) & 1].Get();
+      v.finished = s.bumpy.Get();
+    }
     list->SetGraphicsRootSignature(s.root.Get());
+    MARK("lay");
     list->SetPipelineState(s.passes["lay"].Get());
     list->SetGraphicsRootConstantBufferView(0, constants);
     list->SetGraphicsRootUnorderedAccessView(5, s.memory->GetGPUVirtualAddress());
@@ -808,7 +1007,7 @@ void Run(ID3D12GraphicsCommandList* list, void* user) {
     Transition(list, f.target.color, kReadable, D3D12_RESOURCE_STATE_RENDER_TARGET);
     a.picture = nullptr;
     a.picture_format = kLightFormat;
-    a.lit = s.lit.Get();
+    a.lit = f.constants.path ? s.sent.Get() : s.lit.Get();
     a.after = s.after.Get();
     Pass(list, f, "remember", a, {}, (hw + 3) / 4, (hh + 3) / 4);
     Written(list, s.memory.Get());
@@ -880,16 +1079,20 @@ bool SetCamera(const SceneCamera& cam, bool jittered, uint32_t frame, uint32_t w
   return true;
 }
 
-bool SamePlace(const Mesh& m, const float* c, const float shift[3], uint64_t bitmap) {
+// almost: also one that moved a little, or whose shader is told the time.
+bool SamePlace(const Mesh& m, const float* c, const float shift[3], uint64_t bitmap, bool almost = false) {
   for (uint32_t r = 0; r < kPlaceRows; ++r) {
     if (!(bitmap >> (kFirstPlaceRow + r) & 1)) continue;
     const float* mine = c + (kFirstPlaceRow + r) * 4;
     const float* theirs = m.place[r];
     if (std::memcmp(mine, theirs, 16) == 0) continue;
+    // Some shaders are told here how far the picture is shifted for smooth edges.
+    const auto tiny = [](const float* v) { return std::fabs(v[0]) < 0.002f && std::fabs(v[1]) < 0.002f && std::fabs(v[2]) < 0.002f; };
+    if (tiny(mine) && tiny(theirs)) continue;
     double moved = 0;
     for (int i = 0; i < 4; ++i) moved += std::fabs(double(mine[i]) - theirs[i] - (i < 3 ? shift[i] : 0.0));
     const float size = std::max({std::fabs(mine[0]), std::fabs(mine[1]), std::fabs(mine[2]), std::fabs(shift[0]), std::fabs(shift[1]), std::fabs(shift[2])});
-    if (moved > 0.05 || size < 2.0f) return false;
+    if (almost ? !(moved < 2.0) : moved > 0.05 || size < 2.0f) return false;
   }
   return true;
 }
@@ -910,19 +1113,29 @@ void ReadTally(uint32_t slot) {
   if (!meshes.empty() && SUCCEEDED(s.tally_read->Map(0, &range, reinterpret_cast<void**>(&t)))) {
     t += size_t(slot) * kTallyBytes / 4;
     for (size_t i = 0; i < meshes.size(); ++i) {
-      const uint32_t in_front = t[16 + i * 2 + 1];
-      if (in_front < 3) continue;
-      const auto found = s.meshes.equal_range(meshes[i].first);
+      const uint32_t in_front = t[16 + i * 2 + 1] & 0x7FFFFFFF, seen = t[16 + i * 2];
+      const bool glows = t[16 + i * 2 + 1] >> 31;
+      if (in_front < 3 && !glows && !(meshes[i].apart && seen >= 2)) continue;
+      const auto found = s.meshes.equal_range(meshes[i].key);
       for (auto it = found.first; it != found.second; ++it) {
         Mesh& m = *it->second;
-        if (m.serial != meshes[i].second) continue;
-        if (s.number - m.last_seen > 2 * kSlots) {
+        if (m.serial != meshes[i].serial) continue;
+        if (glows) m.glows = true;
+        else if (meshes[i].apart && seen >= 2) ++m.clean;
+        if (in_front >= 3 && s.number - m.last_seen > 2 * kSlots) {
           Forget(m);
           s.meshes.erase(it);
           ++s.gone;
         }
         break;
       }
+    }
+    // Doors that opened and walls that broke still stand in the files.
+    for (size_t i = 0; i < s.slot_stands[slot].size(); ++i) {
+      const uint32_t stand = s.slot_stands[slot][i];
+      if ((t[16 + (s.slot_first_stand[slot] + i) * 2 + 1] & 0x7FFFFFFF) < 6 || stand >= s.stands.size() || s.stands[stand].gone) continue;
+      s.stands[stand].gone = true;
+      ++s.gone;
     }
 #ifdef GOWJ_DEV_TOOLS
     if (s.number % 120 == 0 && t[0]) {
@@ -938,6 +1151,7 @@ void ReadTally(uint32_t slot) {
     s.tally_read->Unmap(0, &none);
   }
   meshes.clear();
+  s.slot_stands[slot].clear();
 }
 
 // The game's own shader with a camera that leaves positions as they are.
@@ -1032,11 +1246,165 @@ int View() {
 #endif
 }
 
+// Takes in what was read from the files of the level, and builds a few of its trees.
+void GrowLevel(D3D12CommandProcessor& cp, Frame& f, const float origin[3]) {
+  if (!s.level_corners &&
+      (!MakeBuffer(kLevelCorners, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, false, s.level_corners) ||
+       !MakeBuffer(kLevelTrees, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, true, s.level_trees) ||
+       !MakeBuffer(uint64_t(kMaxPlaced) * 48, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, false, s.level_placed)))
+    return;
+  if (const auto chunk = PathTakeChunk()) {
+    if (chunk->first) {
+      s.things.clear();
+      s.stands.clear();
+      s.near_stands.clear();
+      for (auto& list : s.slot_stands) list.clear();
+      s.used_corners = s.used_level_trees = s.next_thing = 0;
+    }
+    uint64_t bytes = 0;
+    for (const LevelScenery& t : chunk->scenery) bytes += (t.corners.size() * 4 + 255) & ~255ull;
+    const uint32_t first = uint32_t(s.things.size()), first_stand = uint32_t(s.stands.size());
+    ComPtr<ID3D12Resource> corners, rows;
+    uint8_t *to = nullptr, *to_rows = nullptr;
+    const size_t placed = std::min<size_t>(chunk->placed.size(), kMaxPlaced - first_stand);
+    if (bytes && placed && s.used_corners + bytes <= kLevelCorners &&
+        MakeBuffer(bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false, corners) &&
+        MakeBuffer(placed * 48, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false, rows) &&
+        SUCCEEDED(corners->Map(0, nullptr, reinterpret_cast<void**>(&to))) && SUCCEEDED(rows->Map(0, nullptr, reinterpret_cast<void**>(&to_rows)))) {
+      uint64_t at = 0;
+      std::vector<std::array<float, 4>> spheres;
+      for (const LevelScenery& t : chunk->scenery) {
+        std::memcpy(to + at, t.corners.data(), t.corners.size() * 4);
+        s.things.push_back({s.used_corners + at, 0, uint32_t(t.corners.size() / 3), t.two_sided, false});
+        at += (t.corners.size() * 4 + 255) & ~255ull;
+        float low[3] = {1e9f, 1e9f, 1e9f}, high[3] = {-1e9f, -1e9f, -1e9f};
+        for (size_t i = 0; i < t.corners.size(); ++i) {
+          low[i % 3] = std::min(low[i % 3], t.corners[i]);
+          high[i % 3] = std::max(high[i % 3], t.corners[i]);
+        }
+        const float half[3] = {(high[0] - low[0]) / 2, (high[1] - low[1]) / 2, (high[2] - low[2]) / 2};
+        spheres.push_back({low[0] + half[0], low[1] + half[1], low[2] + half[2], std::sqrt(half[0] * half[0] + half[1] * half[1] + half[2] * half[2])});
+      }
+      for (size_t i = 0; i < placed; ++i) {
+        const LevelPlaced& p = chunk->placed[i];
+        std::memcpy(to_rows + i * 48, p.rows, 48);
+        s.stands.push_back({first + p.scenery, {}, {}, 0, chunk->scenery[p.scenery].corners.empty()});
+        auto& stand = s.stands.back();
+        std::memcpy(stand.rows, p.rows, 48);
+        const auto& sphere = spheres[p.scenery];
+        float largest = 0;
+        for (int k = 0; k < 3; ++k) {
+          stand.middle[k] = p.rows[k][0] * sphere[0] + p.rows[k][1] * sphere[1] + p.rows[k][2] * sphere[2] + p.rows[k][3];
+          largest = std::max(largest, p.rows[0][k] * p.rows[0][k] + p.rows[1][k] * p.rows[1][k] + p.rows[2][k] * p.rows[2][k]);
+        }
+        stand.radius = sphere[3] * std::sqrt(largest);
+      }
+      corners->Unmap(0, nullptr);
+      rows->Unmap(0, nullptr);
+      f.copies.push_back({corners, s.level_corners.Get(), s.used_corners, bytes});
+      f.copies.push_back({rows, s.level_placed.Get(), uint64_t(first_stand) * 48, placed * 48});
+      s.used_corners += bytes;
+      s.near_stale = true;
+    }
+    REXGPU_WARN("GOWJ path: {} things in {} places, {} MB", s.things.size(), s.stands.size(), s.used_corners >> 20);
+  }
+  uint32_t triangles = 0;
+  for (; s.next_thing < s.things.size() && triangles < kLevelTriangles; ++s.next_thing) {
+    auto& t = s.things[s.next_thing];
+    if (t.vertices < 3) continue;
+    D3D12_RAYTRACING_GEOMETRY_DESC g;
+    const auto in = TreeOf(t.corners, t.vertices, 12, false, g, true);
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
+    s.device->GetRaytracingAccelerationStructurePrebuildInfo(&in, &info);
+    const uint64_t scratch = (info.ScratchDataSizeInBytes + 255) & ~255ull, size = (info.ResultDataMaxSizeInBytes + 255) & ~255ull;
+    if (scratch > kScratch || s.used_level_trees + size > kLevelTrees) continue;
+    if (s.used_scratch + scratch > kScratch) s.used_scratch = 0;
+    Build b = {};
+    b.positions = t.corners;
+    b.vertices = t.vertices;
+    b.stride = 12;
+    b.level = true;
+    t.tree = s.used_level_trees;
+    b.tree = s.level_trees->GetGPUVirtualAddress() + t.tree;
+    b.scratch = s.used_scratch;
+    s.used_scratch += scratch;
+    s.used_level_trees += size;
+    t.built = true;
+    triangles += t.vertices / 3;
+    f.builds.push_back(b);
+    s.near_stale = true;
+  }
+  // What is near enough to matter, seen from here.
+  float moved = 0;
+  for (int i = 0; i < 3; ++i) moved += std::fabs(origin[i] - s.near_origin[i]);
+  if ((!s.near_stale || s.number % 30) && moved < 400.0f) return;
+  s.near_stale = false;
+  std::memcpy(s.near_origin, origin, sizeof s.near_origin);
+  std::vector<std::pair<float, uint32_t>> order;
+  for (uint32_t i = 0; i < s.stands.size(); ++i) {
+    const auto& stand = s.stands[i];
+    if (stand.gone || !s.things[stand.thing].built) continue;
+    float d2 = 0;
+    for (int k = 0; k < 3; ++k) d2 += (stand.middle[k] + origin[k]) * (stand.middle[k] + origin[k]);
+    const float d = std::max(std::sqrt(d2) - stand.radius, 1.0f);
+    if (stand.radius > d * 0.01f) order.emplace_back(d / stand.radius, i);
+  }
+  constexpr size_t kMost = 10000;
+  if (order.size() > kMost) {
+    std::nth_element(order.begin(), order.begin() + kMost, order.end());
+    order.resize(kMost);
+  }
+  s.near_stands.clear();
+  for (const auto& [importance, i] : order) s.near_stands.push_back(i);
+}
+
 }  // namespace
 
 bool RaysEnabled(D3D12CommandProcessor& cp) { return REXCVAR_GET(gowj_ray_tracing) && Init(cp); }
 
 bool RaysDone() { return s.done; }
+
+bool RaysMayGlow() {
+  Mesh* m = std::exchange(s.noted, nullptr);
+  // Most surfaces give off nothing. One that was seen without often enough is only looked at again now and then.
+  if (m && m->kept && !m->glows && m->clean >= 24 && (s.number + m->serial) % 128) return false;
+  if (m) m->glow_drawn = s.number;
+  return true;
+}
+
+GlowTarget RaysGlowTarget(D3D12CommandProcessor& cp, const RayTarget& like, D3D12_CPU_DESCRIPTOR_HANDLE& rtv) {
+  if (s.done || !PathFrame()) return GlowTarget::kNone;
+  D3D12_RESOURCE_DESC d = like.color->GetDesc();
+  if (s.apart_open) {
+    rtv = s.apart_view->GetCPUDescriptorHandleForHeapStart();
+    return s.apart_format == like.format ? GlowTarget::kReady : GlowTarget::kNone;
+  }
+  if (!s.apart || s.apart->GetDesc().Width != d.Width || s.apart->GetDesc().Height != d.Height || s.apart_format != like.format) {
+    if (!s.frame) return GlowTarget::kNone;
+    if (s.apart) s.frame->retired.push_back(s.apart);
+    s.apart = nullptr;
+    d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_CLEAR_VALUE black = {like.format, {}};
+    if (FAILED(s.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, kReadable, &black, IID_PPV_ARGS(&s.apart)))) return GlowTarget::kNone;
+    if (!s.apart_view) {
+      D3D12_DESCRIPTOR_HEAP_DESC h = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+      if (FAILED(s.device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&s.apart_view)))) return GlowTarget::kNone;
+    }
+    s.apart_format = like.format;
+    D3D12_RENDER_TARGET_VIEW_DESC v = {like.format, D3D12_RTV_DIMENSION_TEXTURE2D};
+    s.device->CreateRenderTargetView(s.apart.Get(), &v, s.apart_view->GetCPUDescriptorHandleForHeapStart());
+  }
+  s.apart_open = true;
+  cp.GetDeferredCommandList().Callback(
+      [](ID3D12GraphicsCommandList* list, void*) {
+        Transition(list, s.apart.Get(), kReadable, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const float black[4] = {};
+        list->ClearRenderTargetView(s.apart_view->GetCPUDescriptorHandleForHeapStart(), black, 0, nullptr);
+      },
+      nullptr);
+  return GlowTarget::kOpened;
+}
 
 bool RaysMissedLastFrame() { return s.number - s.last_usual > 2; }
 
@@ -1051,8 +1419,43 @@ struct Stopwatch {
 #define STOPWATCH(sum) (void)0
 #endif
 
+// A character or what it holds: where its indices are, and how it stands in the world (c7..c10, in every shader with bones).
+static uint64_t Who(const RegisterFile& regs, uint32_t indices) {
+  return XXH3_64bits_withSeed(&regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X + 7 * 4], 4 * 16, indices);
+}
+
+// Where it stands: c10 is seen from the eye, which is in c5.
+static Coloured Standing(const RegisterFile& regs, uint32_t indices) {
+  const float* c = reinterpret_cast<const float*>(&regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X]);
+  return {indices, {c[40] + c[20], c[41] + c[21], c[42] + c[22]}};
+}
+
+bool RaysColourComes(const RegisterFile& regs, uint32_t indices) {
+  const Coloured one = Standing(regs, indices);
+  for (const Coloured& o : s.coloured_last) {
+    const float x = o.place[0] - one.place[0], y = o.place[1] - one.place[1], z = o.place[2] - one.place[2];
+    if (o.indices == indices && x * x + y * y + z * z < 24.0f * 24.0f) return true;
+  }
+  return false;
+}
+
+bool RaysHasColour(const RegisterFile& regs, uint32_t indices) {
+  if (s.done) return false;
+  if (s.coloured.size() < 512) s.coloured.push_back(Standing(regs, indices));
+  const uint64_t who = Who(regs, indices);
+  for (auto& [mesh, buffer] : s.now) {
+    if (mesh.who != who) continue;
+    mesh.who = 0;
+    if (!(mesh.kind & kBlank)) return true;
+    mesh.kind &= ~kBlank;
+    return false;
+  }
+  return false;
+}
+
 bool RaysNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const RayDraw& ray) {
   STOPWATCH(s.note_ms);
+  s.noted = nullptr;
   if ((s.done && !ray.glass) || !RaysEnabled(cp) || (ray.glass && REXCVAR_GET(gowj_ray_glass) <= 0)) return false;
   const MotionDraw& draw = ray.draw;
   if (ray.ndc_scale[0] == 0 || ray.ndc_scale[1] == 0 || ray.ndc_scale[2] == 0) return false;
@@ -1070,7 +1473,9 @@ bool RaysNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const Ray
   const uint32_t sides = ray.two_sided ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE
                          : ray.front_clockwise ? D3D12_RAYTRACING_INSTANCE_FLAG_NONE
                                                : D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE;
-  const uint32_t kind = (ray.shiny ? kShines : 0) | (ray.coordinate >= 0 ? kTextured : 0) | (ray.holes ? kHoles : 0) | (ray.glass ? kIsGlass : 0);
+  // Where no lamp of the game reaches a character, its shader is one without any light.
+  const uint32_t unlit = ray.blank || (ray.unlit && ray.skinned) ? kBlank : ray.unlit ? kUnlit : ray.held_lamp ? kHeldLamp : 0;
+  const uint32_t kind = (ray.shiny ? kShines : 0) | (ray.skinned ? kPerson : 0) | (ray.coordinate >= 0 ? kTextured : 0) | (ray.holes ? kHoles : 0) | unlit | (ray.two_sided ? kTwoSided : 0) | (ray.glass ? kIsGlass : 0);
   Mesh* mesh = nullptr;
   if (!ray.skinned) {
     const auto range = s.meshes.equal_range(key);
@@ -1079,6 +1484,16 @@ bool RaysNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const Ray
       const Mesh& m = *it->second;
       const float shift[3] = {origin[0] - m.origin[0], origin[1] - m.origin[1], origin[2] - m.origin[2]};
       if (SamePlace(m, c, shift, draw.float_bitmap[0])) mesh = it->second.get();
+    }
+    for (auto it = range.first; it != range.second && !mesh; ++it) {
+      Mesh& m = *it->second;
+      const float shift[3] = {origin[0] - m.origin[0], origin[1] - m.origin[1], origin[2] - m.origin[2]};
+      if (m.last_seen == s.number || m.last_seen + 2 < s.number || !SamePlace(m, c, shift, draw.float_bitmap[0], true)) continue;
+      Forget(m);
+      std::memcpy(m.place, c + kFirstPlaceRow * 4, sizeof m.place);
+      std::memcpy(m.origin, origin, sizeof m.origin);
+      m.first_seen = s.number;
+      mesh = &m;
     }
     if (!mesh) {
       auto made = std::make_unique<Mesh>();
@@ -1096,7 +1511,9 @@ bool RaysNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const Ray
     } else if (mesh->last_seen == s.number && !ray.glass) {
       return false;  // drawn again, with another material
     }
+    if (PathFrame()) mesh->kind = (mesh->kind & ~(kUnlit | kBlank | kHeldLamp)) | unlit;
     if (mesh->last_seen != s.number) mesh->seen_before = mesh->last_seen;
+    s.noted = mesh;
     mesh->last_seen = s.number;
     for (int i = 0; i < 2; ++i)  // the game may have loaded a sharper one
       if (mesh->textures[i].Get() != ray.textures[i]) mesh->textures[i] = ray.textures[i];
@@ -1169,6 +1586,7 @@ bool RaysNoteDraw(D3D12CommandProcessor& cp, const RegisterFile& regs, const Ray
     m.tree = b.tree;
     m.sides = sides;
     m.kind = kind | kMoves;
+    if (ray.skinned) m.who = Who(regs, ray.indices);
     m.channel = ray.channel;
     for (int i = 0; i < 2; ++i) m.textures[i] = ray.textures[i];
     s.now.emplace_back(m, ray.vertex_buffer);
@@ -1199,6 +1617,8 @@ static void Finish(D3D12CommandProcessor& cp) {
   list.Callback(&Run, s.frame.get());
   s.frames.push_back(std::move(s.frame));
   s.moving_last = s.now.size();
+  s.coloured_last.swap(s.coloured);
+  s.coloured.clear();
   s.now.clear();
   s.used_positions = s.used_trees = s.used_scratch = 0;
   s.last_shadows = s.shadows;
@@ -1213,6 +1633,7 @@ void RaysNoteCaster(uint32_t vertex_buffer) {
 
 bool RaysTakeShadow(D3D12CommandProcessor& cp, const RegisterFile& regs) {
   // Only where the last frame had its rays: a shadow that is taken and not traced would be missing.
+  if (PathFrame() && !s.done) return true;
   if (s.done || !s.frame || s.past_number + 1 != s.number || !RaysEnabled(cp) || REXCVAR_GET(gowj_ray_shadows) <= 0) return false;
   const float* p = reinterpret_cast<const float*>(&regs.values[XE_GPU_REG_SHADER_CONSTANT_256_X]);
   // c13..c16 lead from the picture (x * w, y * w, w, 1) to the shadow map. With the camera's matrix in front they lead
@@ -1356,15 +1777,28 @@ bool RaysTrace(D3D12CommandProcessor& cp, const RayTarget& target, ID3D12Resourc
   c.size[1] = h;
   c.cell = REXCVAR_GET(gowj_ray_quality) == "low" ? 3 : 2;
   c.samples = REXCVAR_GET(gowj_ray_quality) == "ultra" ? 4 : 1;
-  c.world = s.world;
+  c.path = PathFrame();
+  if (c.path)
+    if (const auto level = PathTakeLevel()) {
+      ComPtr<ID3D12Resource> buffer;
+      void* mapped = nullptr;
+      if (MakeBuffer(level->words.size() * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false, buffer) && SUCCEEDED(buffer->Map(0, nullptr, &mapped))) {
+        std::memcpy(mapped, level->words.data(), level->words.size() * 4);
+        buffer->Unmap(0, nullptr);
+        if (s.level) f.retired.push_back(s.level);
+        s.level = buffer;
+      }
+    }
+  f.level = s.level;
+  c.world = s.world * 2 + c.path;  // the two ways to trace remember different things
   c.ray_size[0] = (w + c.cell - 1) / c.cell;
   c.ray_size[1] = (h + c.cell - 1) / c.cell;
   c.frame = s.number;
   c.view = View();
   if (!SetCamera(st.camera, st.jitter_this_frame, st.frame, w, h, c.now)) return false;
   if (s.width != w || s.height != h || s.cell != c.cell) {
-    for (int i = 0; i < 2; ++i) f.retired.insert(f.retired.end(), {s.guide[i], s.light[i], s.about[i], s.soft[i], s.soft_about[i], s.mirror[i], s.gloss[i], s.direct[i], s.direct_about[i]});
-    f.retired.insert(f.retired.end(), {s.raw, s.raw_about, s.shown, s.lit, s.soft_mirror, s.soft_gloss, s.soft_direct, s.soft_direct_about, s.material, s.after, s.panes, s.bent, s.copy});
+    for (int i = 0; i < 2; ++i) f.retired.insert(f.retired.end(), {s.guide[i], s.light[i], s.about[i], s.soft[i], s.soft_about[i], s.mirror[i], s.gloss[i], s.direct[i], s.direct_about[i], s.way[i], s.way_about[i], s.soft_way[i], s.soft_way_about[i]});
+    f.retired.insert(f.retired.end(), {s.raw, s.raw_about, s.shown, s.lit, s.soft_mirror, s.soft_gloss, s.soft_direct, s.soft_direct_about, s.material, s.after, s.sent, s.panes, s.bent, s.copy, s.raw_way, s.bumpy, s.painted});
     const uint32_t hw = c.ray_size[0], hh = c.ray_size[1];
     for (int i = 0; i < 2; ++i) {
       s.guide[i] = MakePicture(hw, hh, kLightFormat);
@@ -1376,8 +1810,15 @@ bool RaysTrace(D3D12CommandProcessor& cp, const RayTarget& target, ID3D12Resourc
       s.gloss[i] = MakePicture(hw, hh, kAboutFormat);
       s.direct[i] = MakePicture(hw, hh, kLightFormat);
       s.direct_about[i] = MakePicture(hw, hh, kAboutFormat);
+      s.way[i] = MakePicture(hw, hh, kLightFormat);
+      s.way_about[i] = MakePicture(hw, hh, kAboutFormat);
+      s.soft_way[i] = MakePicture(hw, hh, kLightFormat);
+      s.soft_way_about[i] = MakePicture(hw, hh, kAboutFormat);
     }
     s.raw = MakePicture(hw, hh, kLightFormat);
+    s.raw_way = MakePicture(hw, hh, kLightFormat);
+    s.bumpy = MakePicture(w, h, DXGI_FORMAT_R10G10B10A2_UNORM);
+    s.painted = MakePicture(w, h, kLitFormat);
     s.raw_about = MakePicture(hw, hh, kAboutFormat);
     s.shown = MakePicture((w + 1) / 2, (h + 1) / 2, kLightFormat);
     s.soft_mirror = MakePicture(hw, hh, kLightFormat);
@@ -1386,24 +1827,58 @@ bool RaysTrace(D3D12CommandProcessor& cp, const RayTarget& target, ID3D12Resourc
     s.soft_direct_about = MakePicture(hw, hh, kAboutFormat);
     s.material = MakePicture(hw, hh, kLightFormat);
     s.after = MakePicture((w + 3) / 4, (h + 3) / 4, kLitFormat);
+    s.sent = MakePicture((w + 3) / 4, (h + 3) / 4, kLitFormat);
     s.panes = MakePicture(hw, hh, kLightFormat);
     s.bent = MakePicture(hw, hh, kLightFormat);
     s.copy = MakePicture(w, h, kLightFormat);
     s.lit = MakePicture((w + 3) / 4, (h + 3) / 4, kLitFormat);
+    s.denoiser = nullptr;
     s.width = w;
     s.height = h;
     s.cell = c.cell;
     s.past_number = 0;
   }
+  if (c.path && REXCVAR_GET(gowj_ray_denoiser) == "nrd" && !s.denoiser_failed) {
+    if (!s.denoiser) {
+      f.retired.insert(f.retired.end(), {s.told_normal, s.told_depth, s.moved});
+      s.moved = MakeMoved(w, h);
+      s.told_normal = MakePicture(c.ray_size[0], c.ray_size[1], DXGI_FORMAT_R10G10B10A2_UNORM);
+      s.told_depth = MakePicture(c.ray_size[0], c.ray_size[1], DXGI_FORMAT_R32_FLOAT);
+      s.denoiser = MakeDenoiser(s.device.Get(), c.ray_size[0], c.ray_size[1], kSlots);
+      s.denoiser_failed = !s.denoiser;
+    }
+    f.denoiser = s.denoiser;
+  }
+  c.smoothed = f.denoiser != nullptr;
+  if (f.denoiser) {
+    float shift[2] = {}, last[2] = {};
+    if (st.jitter_this_frame) JitterPixelsForFrame(st.frame, shift);
+    if (st.ended_jittered) JitterPixelsForFrame(st.frame - 1, last);
+    c.shaken[0] = (last[0] - shift[0]) / float(w);
+    c.shaken[1] = (last[1] - shift[1]) / float(h);
+    f.moving = MotionPrepareEarly(cp, s.moved.Get(), depth, w, h, shift[0], shift[1]);
+    c.moves = f.moving != nullptr;
+  }
   const SceneCamera& prev = st.prev_camera;
   static const auto begin = std::chrono::steady_clock::now();
   c.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - begin).count();
+  // What was seen of the sky counts for the surroundings of the place it was seen from.
+  float moved = 0;
+  for (int i = 0; i < 3; ++i) moved += std::fabs(st.camera.c[5][i] - s.sky_origin[i]);
+  f.elsewhere = s.sky_world != s.world || moved > 2500.0f;
+  if (f.elsewhere) {
+    s.sky_world = s.world;
+    std::memcpy(s.sky_origin, st.camera.c[5], sizeof s.sky_origin);
+  }
   c.has_past = s.past_number + 1 == s.number && prev.valid && SetCamera(prev, st.ended_jittered, st.frame - 1, w, h, c.before);
   for (int i = 0; i < 3; ++i) {
     c.origin[i] = st.camera.c[5][i];
     c.travel[i] = prev.c[5][i] - st.camera.c[5][i];
     if (std::fabs(c.travel[i]) > 3000.0f) c.has_past = 0;
   }
+  // The two ways to trace keep different things of the last frame.
+  if (c.path != std::exchange(s.last_path, c.path)) c.has_past = 0;
+  if (c.path && !s.things.empty() && s.next_thing >= s.things.size()) c.path = 2;  // all of the level is there
   c.reach = float(REXCVAR_GET(gowj_ray_reach));
   c.occlusion_strength = float(REXCVAR_GET(gowj_ray_occlusion));
   const float strength = float(REXCVAR_GET(gowj_ray_strength));
@@ -1411,12 +1886,19 @@ bool RaysTrace(D3D12CommandProcessor& cp, const RayTarget& target, ID3D12Resourc
   c.mirror_strength = 4.5f * strength * float(REXCVAR_GET(gowj_ray_reflections));
   c.shadow_strength = float(REXCVAR_GET(gowj_ray_shadows));
   c.glow_strength = 1.6f * strength * float(REXCVAR_GET(gowj_ray_glow));
+  if (c.path) {
+    // The light is worked out as it is: nothing has to stand out against what the game painted.
+    c.bounce_strength = float(REXCVAR_GET(gowj_ray_bounce));
+    c.glow_strength = 0.7f * float(REXCVAR_GET(gowj_ray_glow));
+  }
   c.shadow_count = uint32_t(s.shadows.size());
   std::copy(s.shadows.begin(), s.shadows.end(), c.shadows);
   c.spark_count = c.has_past && s.finished ? s.spark_vertices : 0;
   c.glow_count = c.has_past && s.finished ? s.glow_vertices : 0;
   f.finished = std::move(s.finished);
   f.sparks_open = s.sparks_open;
+  f.apart_open = s.apart_open;
+  s.apart_open = false;
   s.sparks_open = false;
   s.spark_vertices = s.glow_vertices = s.spark_draws = 0;
   for (auto& r : s.spark_recordings) f.recordings.push_back(std::move(r));
@@ -1461,7 +1943,7 @@ bool RaysTrace(D3D12CommandProcessor& cp, const RayTarget& target, ID3D12Resourc
     }
     const float shift[3] = {origin[0] - m->origin[0], origin[1] - m->origin[1], origin[2] - m->origin[2]};
     add(*m, s.standing->GetGPUVirtualAddress() + m->tree, shift);
-    s.slot_meshes[slot].emplace_back(key, m->serial);
+    s.slot_meshes[slot].push_back({key, m->serial, m->glow_drawn == s.number});
   }
   std::sort(glass.begin(), glass.end(), [](const Mesh* a, const Mesh* b) { return a->order < b->order; });
   for (Mesh* m : glass) {
@@ -1471,7 +1953,7 @@ bool RaysTrace(D3D12CommandProcessor& cp, const RayTarget& target, ID3D12Resourc
     m->pane_frame = s.number;
     const float shift[3] = {origin[0] - m->origin[0], origin[1] - m->origin[1], origin[2] - m->origin[2]};
     add(*m, s.standing->GetGPUVirtualAddress() + m->tree, shift);
-    s.slot_meshes[slot].emplace_back(m->key, m->serial);
+    s.slot_meshes[slot].push_back({m->key, m->serial, false});
   }
   const uint32_t standing = n;
   const float none[3] = {};
@@ -1480,6 +1962,25 @@ bool RaysTrace(D3D12CommandProcessor& cp, const RayTarget& target, ID3D12Resourc
     add(m, m.tree, none);
     for (const auto& [buffer, shadow] : s.casters)
       if (buffer == vertex_buffer && at < n) descs[at].InstanceMask |= 4u << (shadow % 5);
+  }
+  if (c.path) {
+    GrowLevel(cp, f, origin);
+    s.slot_first_stand[slot] = n;
+    for (const uint32_t i : s.near_stands) {
+      const auto& stand = s.stands[i];
+      const auto& thing = s.things[stand.thing];
+      if (stand.gone || n >= kMaxInstances) continue;
+      D3D12_RAYTRACING_INSTANCE_DESC d = {};
+      std::memcpy(d.Transform, stand.rows, sizeof d.Transform);
+      for (int k = 0; k < 3; ++k) d.Transform[k][3] += origin[k];
+      d.InstanceID = n;
+      d.InstanceMask = 4;
+      d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE | (thing.two_sided ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : 0);
+      d.AccelerationStructure = s.level_trees->GetGPUVirtualAddress() + thing.tree;
+      descs[n] = d;
+      instances[n++] = {uint32_t(thing.corners / 4), uint32_t(kFromFile) | (thing.two_sided ? kTwoSided : 0u), 0, i};
+      s.slot_stands[slot].push_back(i);
+    }
   }
   f.instances = n;
   f.slot = slot;
@@ -1514,7 +2015,7 @@ bool RaysTrace(D3D12CommandProcessor& cp, const RayTarget& target, ID3D12Resourc
   if (s.number % 120 == 0) {
     uint64_t verts = 0;
     for (const Build& b : f.builds) verts += b.vertices;
-    REXGPU_WARN("RAYS {} glass, {} overlays", c.glass_count, s.overlays_laid);
+    REXGPU_WARN("RAYS {} glass, {} overlays, camera at {:.0f} {:.0f} {:.0f}", c.glass_count, s.overlays_laid, c.now.eye[0] - c.origin[0], c.now.eye[1] - c.origin[1], c.now.eye[2] - c.origin[2]);
     s.overlays_laid = 0;
     for (const auto& [key, m] : s.meshes)
       if (m->kept && m->kind & kIsGlass) {
@@ -1544,6 +2045,7 @@ void RaysBeginFrame(D3D12CommandProcessor& cp) {
       std::remove("gowj_rays.txt");
     }
 #endif
+  PathBeginFrame(false);
   if (!Supported(cp) || !s.ok) return;
 #ifdef GOWJ_DEV_TOOLS
   static auto last = std::chrono::steady_clock::now();
@@ -1566,6 +2068,9 @@ void RaysBeginFrame(D3D12CommandProcessor& cp) {
   }
   ++s.number;
   s.done = false;
+  // Only when it is certain that the light will be traced.
+  PathBeginFrame(REXCVAR_GET(gowj_ray_tracing) && REXCVAR_GET(gowj_ray_quality) == "path" && s.past_number + 1 == s.number &&
+                 s.slot_submission[s.number % kSlots] <= cp.GetCompletedSubmission());
   s.pane_waits = false;
   for (auto* bits : {s.drawn, s.laid, s.expected}) std::memset(bits, 0, sizeof s.drawn);
   s.panes_drawn = 0;

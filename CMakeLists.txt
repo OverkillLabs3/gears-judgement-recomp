@@ -44,7 +44,10 @@ if(WIN32)
         src/gowj_packages.cpp
         src/gowj_lzx.cpp
         src/shader_list.rc
+        src/gowj_level.cpp
+        src/gowj_level_feed.cpp
         src/gowj_overlay.cpp
+        src/gowj_photo.cpp
         src/gowj_system_tuning.cpp
         src/gowj_perf_watch.cpp
         src/gowj_crash_watch.cpp
@@ -72,14 +75,15 @@ add_executable(gowj WIN32 ${GOWJ_SOURCES})
 if(WIN32)
     enable_language(RC)
     target_sources(gowj PRIVATE launcher/icon.rc)
-    set_source_files_properties(src/shader_list.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/shader_list.bin)
+    set_source_files_properties(src/shader_list.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/shader_list.bin;${CMAKE_CURRENT_SOURCE_DIR}/src/light_slots.bin")
     # ImGui for the overlay and menu. A copy of its own, apart from the one inside the runtime.
     set(_imgui ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
     set(IMGUI_SOURCES ${_imgui}/imgui.cpp ${_imgui}/imgui_draw.cpp ${_imgui}/imgui_tables.cpp
         ${_imgui}/imgui_widgets.cpp ${_imgui}/imgui_impl_dx12.cpp)
     target_sources(gowj PRIVATE ${IMGUI_SOURCES})
     set_source_files_properties(${IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS "-w" SKIP_PRECOMPILE_HEADERS ON)
-    target_link_libraries(gowj PRIVATE d3dcompiler)
+    target_link_libraries(gowj PRIVATE d3dcompiler windowscodecs ole32)
 endif()
 
 # Development hooks (remote pad for unattended test runs, overlay without focus). Off in releases.

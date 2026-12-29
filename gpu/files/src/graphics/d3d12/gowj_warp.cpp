@@ -1,5 +1,5 @@
 // Frame warp. The camera of the moment comes from the game executable (gowj_aim.cpp). NVIDIA's Reflex 2 Frame Warp
-// does the work when the player has put nvngx_latewarp.dll next to the game, else a shader of our own, on any card.
+// does the work when the player has put nvngx_latewarp.dll next to the game, else a built-in shader, on any card.
 // Parameter names of the NVIDIA feature: github.com/chasmlol/reflex2-framewarp-reshade (MIT).
 #include <rex/graphics/d3d12/gowj_warp.h>
 

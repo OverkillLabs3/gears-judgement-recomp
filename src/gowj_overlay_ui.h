@@ -296,7 +296,7 @@ void DrawMenu(float top) {
       Toggle("Ray tracing (F7)", "gowj_ray_tracing");
     }
     if (Get("gowj_ray_tracing") == "true" && !NoRayTracing()) {
-      static const Name kQuality[] = {{"LOW", "low"}, {"HIGH", "high"}, {"ULTRA", "ultra"}};
+      static const Name kQuality[] = {{"LOW", "low"}, {"HIGH", "high"}, {"ULTRA", "ultra"}, {"PATH TRACED", "path"}};
       static const Option kStrength[] = {{"50%", 0.5}, {"75%", 0.75}, {"100%", 1}, {"150%", 1.5}, {"200%", 2}};
       static const Option kPart[] = {{"OFF", 0}, {"ON", 1}};
       const auto pick = [](const char* label, const char* name, const Option* options, int count, int plain) {
@@ -306,10 +306,10 @@ void DrawMenu(float top) {
         std::snprintf(value, sizeof(value), "%g", options[i].value);
         Set(name, value);
       };
-      ChoiceOf("Ray tracing quality", "gowj_ray_quality", kQuality, 3, 1);
+      ChoiceOf("Ray tracing quality", "gowj_ray_quality", kQuality, 4, 1);
       pick("Ray tracing strength", "gowj_ray_strength", kStrength, 5, 2);
       pick("Traced reflections", "gowj_ray_reflections", kPart, 2, 0);
-      pick("Traced shadows", "gowj_ray_shadows", kPart, 2, 0);
+      if (Get("gowj_ray_quality") != "path") pick("Traced shadows", "gowj_ray_shadows", kPart, 2, 0);
       pick("Glass and water", "gowj_ray_glass", kPart, 2, 0);
       pick("Light from fire and shots", "gowj_ray_glow", kPart, 2, 0);
     }

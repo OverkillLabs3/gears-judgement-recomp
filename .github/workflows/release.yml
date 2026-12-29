@@ -49,8 +49,7 @@ jobs:
             curl patchelf squashfs-tools libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxrandr-dev libxi-dev \
             libxcursor-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libdecor-0-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libdrm-dev libgbm-dev
-          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
-          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"  # before the older clang of the runner
 
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'

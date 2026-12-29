@@ -24,6 +24,8 @@ void OverlayNoteFrame(size_t kind, uint64_t interval_us);
 // Draws into the current back buffer, which is in PRESENT state before and after.
 void OverlayRender(IDXGISwapChain3* chain, ID3D12CommandQueue* queue);
 
+// A line of text for a moment.
+void OverlayNotice(const std::string& text);
 void OverlaySetConfigPath(const std::filesystem::path& path);
 bool OverlayMenuOpen();
 // Window input. True when the overlay used the key, so the game must not see it.
