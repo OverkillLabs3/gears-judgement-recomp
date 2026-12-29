@@ -11,6 +11,11 @@
 
 struct ID3D12CommandQueue;
 struct IDXGISwapChain3;
+namespace rex::ui {
+class Window;
+class Presenter;
+class ImmediateDrawer;
+}  // namespace rex::ui
 
 namespace rex::glue {
 
@@ -26,5 +31,11 @@ bool OverlayKey(rex::ui::VirtualKey key, bool down);
 void OverlayMouse(int x, int y);
 void OverlayMouseButton(int button, bool down);  // 0 left, 1 right
 void OverlayMouseWheel(float detents);
+
+#ifndef _WIN32
+// Drawn by the runtime: once the window can paint, and before it goes. On the window's thread.
+void OverlayCreate(rex::ui::Window* window, rex::ui::Presenter* presenter, rex::ui::ImmediateDrawer* immediate);
+void OverlayDestroy();
+#endif
 
 }  // namespace rex::glue

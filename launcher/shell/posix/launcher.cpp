@@ -579,6 +579,8 @@ struct Launcher {
         ImGui::NewFrame();
         Frame();
         ImGui::Render();
+        // macOS counts in points: on a Retina display one is two pixels. Elsewhere this is 1.
+        SDL_SetRenderScale(renderer, ImGui::GetIO().DisplayFramebufferScale.x, ImGui::GetIO().DisplayFramebufferScale.y);
         SDL_SetRenderDrawColor(renderer, 0x11, 0x11, 0x14, 255);
         SDL_RenderClear(renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);

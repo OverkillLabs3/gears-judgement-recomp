@@ -1,0 +1,66 @@
+The guest's memory barriers (sync, lwsync, eieio) on ARM. They were left out for every system, which is right for x86 only.
+On a Mac the render thread read commands before their content had arrived and jumped to an invalid address.
+Nothing changes on x86.
+
+diff --git a/include/rex/ppc/context.h b/include/rex/ppc/context.h
+--- a/include/rex/ppc/context.h
++++ b/include/rex/ppc/context.h
+@@ -13,6 +13,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <bit>
+ #include <cstdint>
+ #include <cstring>
+@@ -34,6 +35,20 @@
+ constexpr float kPack2101010_Min2 = std::bit_cast<float>(0x40400000u);
+ constexpr float kPack2101010_Max2 = std::bit_cast<float>(0x40400003u);
+ 
++//=============================================================================
++// Memory Barriers (sync, lwsync, eieio)
++//=============================================================================
++// x86 keeps the order of loads and stores that the guest's barriers ask for. ARM does not: without them another thread
++// can see that a command was queued before it sees the command.
++
++#if defined(__aarch64__) || defined(_M_ARM64)
++#define REX_SYNC() std::atomic_thread_fence(std::memory_order_seq_cst)
++#define REX_LWSYNC() std::atomic_thread_fence(std::memory_order_acq_rel)
++#else
++#define REX_SYNC() ((void)0)
++#define REX_LWSYNC() ((void)0)
++#endif
++
+ namespace rex::ppc {
+ 
+ //=============================================================================
+diff --git a/src/codegen/builders/system.cpp b/src/codegen/builders/system.cpp
+--- a/src/codegen/builders/system.cpp
++++ b/src/codegen/builders/system.cpp
+@@ -31,20 +31,20 @@
+ }
+ 
+ bool build_sync(BuilderContext& ctx) {
+-  // Memory barrier, x86 has strong ordering so this is a no-op
+-  (void)ctx;
++  // Memory barrier, nothing on x86 with its strong ordering
++  ctx.println("\tREX_SYNC();");
+   return true;
+ }
+ 
+ bool build_lwsync(BuilderContext& ctx) {
+-  // Lightweight memory barrier, x86 has strong ordering so this is a no-op
+-  (void)ctx;
++  // Lightweight memory barrier, nothing on x86 with its strong ordering
++  ctx.println("\tREX_LWSYNC();");
+   return true;
+ }
+ 
+ bool build_eieio(BuilderContext& ctx) {
+-  // Enforce in-order execution of I/O, x86 has strong ordering so this is a no-op
+-  (void)ctx;
++  // Enforce in-order execution of I/O, nothing on x86 with its strong ordering
++  ctx.println("\tREX_SYNC();");
+   return true;
+ }
+ 

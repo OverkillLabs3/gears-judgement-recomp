@@ -1,0 +1,157 @@
+Vulkan: right colours above the console's resolution, what 0035 and 0041 did for Direct3D. The colour grading table is
+also written at 1x and read from there. Filtered from a scaled copy, in which each entry is there two or three times, dark
+skies came in steps.
+
+diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+index 00fd76b8..3989692a 100644
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -489,6 +489,8 @@ class VulkanCommandProcessor : public CommandProcessor {
+     uint32_t source_offset_bytes;
+     uint32_t half_pixel_offset;
+   };
++  void DownscaleTableToSharedMemory(uint32_t written_address, uint32_t written_length);
++  VkPipeline resolve_downscale_units_pipeline_ = VK_NULL_HANDLE;
+   bool EnsureSwapFxaaSourceImage(uint32_t width, uint32_t height);
+   void DestroySwapFxaaSourceImage();
+ 
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index d8a9fdf1..a152a40e 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -1930,6 +1930,8 @@ void VulkanCommandProcessor::ShutdownContext() {
+                                          resolve_downscale_buffer_memory_);
+   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                          resolve_downscale_pipeline_);
++  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
++                                         resolve_downscale_units_pipeline_);
+   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
+                                          resolve_downscale_pipeline_layout_);
+ 
+@@ -4415,13 +4417,124 @@ bool VulkanCommandProcessor::IssueCopy() {
+   ReadbackResolveMode readback_mode = GetReadbackResolveMode(REXCVAR_GET(vulkan_readback_resolve));
+   if (readback_mode == ReadbackResolveMode::kDisabled) {
+     uint32_t written_address, written_length;
+-    return render_target_cache_->Resolve(*memory_, *shared_memory_, *texture_cache_,
+-                                         written_address, written_length);
++    if (!render_target_cache_->Resolve(*memory_, *shared_memory_, *texture_cache_, written_address,
++                                       written_length)) {
++      return false;
++    }
++#if !REX_PLATFORM_WIN32
++    DownscaleTableToSharedMemory(written_address, written_length);
++#endif
++    return true;
+   }
+ 
+   return IssueCopy_ReadbackResolvePath();
+ }
+ 
++#if !REX_PLATFORM_WIN32
++// The colour grading table at 1x, as D3D12CommandProcessor::DownscaleNarrowResolveToSharedMemory explains it: filtered
++// from a scaled copy, whose entries are there two or three times, the colours come in steps.
++void VulkanCommandProcessor::DownscaleTableToSharedMemory(uint32_t written_address,
++                                                          uint32_t written_length) {
++  constexpr uint32_t kMaxPitch = 32;
++  if (!written_length || !texture_cache_->IsDrawResolutionScaled() ||
++      resolve_downscale_pipeline_layout_ == VK_NULL_HANDLE) {
++    return;
++  }
++  const auto pitch = register_file_->Get<reg::RB_COPY_DEST_PITCH>();
++  if (pitch.copy_dest_pitch > kMaxPitch || pitch.copy_dest_height < pitch.copy_dest_pitch * 8) {
++    return;
++  }
++  const uint32_t bits = FormatInfo::Get(uint32_t(register_file_->Get<reg::RB_COPY_DEST_INFO>().copy_dest_format))
++                            ->bits_per_pixel;
++  uint64_t scaled_start = 0, scaled_length = 0;
++  if ((bits != 32 && bits != 64) || (written_address & 15) || (written_length & 15) ||
++      !texture_cache_->GetScaledResolveRange(written_address, written_length, 0, scaled_start,
++                                             scaled_length) ||
++      !scaled_length || texture_cache_->scaled_resolve_buffer() == VK_NULL_HANDLE) {
++    return;
++  }
++  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  if (resolve_downscale_units_pipeline_ == VK_NULL_HANDLE) {
++    // src/graphics/shaders/resolve_downscale_units.cs.hlsl: the bottom right host pixel of each guest pixel.
++    static const char kSource[] = R"(#version 450
++layout(push_constant) uniform Constants {
++  uint scale_x, scale_y, bpb_log2, block_count, source_offset, dest_offset;
++};
++layout(set = 0, binding = 0, std430) readonly buffer Source { uint source[]; };
++layout(set = 0, binding = 1, std430) writeonly buffer Dest { uint dest[]; };
++layout(local_size_x = 64) in;
++void main() {
++  uint block = gl_GlobalInvocationID.x;
++  if (block >= block_count) return;
++  uint unit_log2 = 4u - bpb_log2;
++  uint offset = block << bpb_log2;
++  uint unit_offset = offset & ~15u;
++  uint unit_mask = (1u << unit_log2) - 1u;
++  uint host_x = (block & unit_mask) * scale_x + (scale_x - 1u);
++  uint from = (source_offset + unit_offset * (scale_x * scale_y) +
++               (((((host_x >> unit_log2) * scale_y + (scale_y - 1u)) << unit_log2) + (host_x & unit_mask))
++                << bpb_log2)) >> 2u;
++  uint to = (dest_offset + offset) >> 2u;
++  dest[to] = source[from];
++  if (bpb_log2 == 3u) dest[to + 1u] = source[from + 1u];
++}
++)";
++    std::vector<uint32_t> spirv;
++    std::string error;
++    if (CompileGlslToSpirv(VK_SHADER_STAGE_COMPUTE_BIT, kSource, spirv, error)) {
++      resolve_downscale_units_pipeline_ = ui::vulkan::util::CreateComputePipeline(
++          vulkan_device, resolve_downscale_pipeline_layout_, spirv.data(),
++          sizeof(uint32_t) * spirv.size());
++    }
++    if (resolve_downscale_units_pipeline_ == VK_NULL_HANDLE) {
++      REXGPU_ERROR("Failed to create the pipeline for the colour table at 1x: {}", error);
++      return;
++    }
++  }
++  const VkDescriptorSet descriptor_set = AllocateSingleTransientDescriptor(
++      SingleTransientDescriptorLayout::kStorageBufferPairCompute);
++  if (descriptor_set == VK_NULL_HANDLE) {
++    return;
++  }
++  const uint32_t dest_base = written_address & ~UINT32_C(255);
++  ResolveDownscaleConstants constants;
++  constants.scale_x = texture_cache_->draw_resolution_scale_x();
++  constants.scale_y = texture_cache_->draw_resolution_scale_y();
++  constants.pixel_size_log2 = bits == 64 ? 3 : 2;
++  constants.tile_count = written_length >> constants.pixel_size_log2;
++  constants.source_offset_bytes = uint32_t(scaled_start & 255);
++  constants.half_pixel_offset = written_address - dest_base;
++  const VkDescriptorBufferInfo buffers[2] = {
++      // Not all of it: at 3x it is larger than a binding can be.
++      {texture_cache_->scaled_resolve_buffer(), scaled_start & ~uint64_t(255), (scaled_start & 255) + scaled_length},
++      {shared_memory_->buffer(), dest_base, written_address - dest_base + written_length}};
++  VkWriteDescriptorSet writes[2] = {};
++  for (uint32_t i = 0; i < 2; ++i) {
++    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++    writes[i].dstSet = descriptor_set;
++    writes[i].dstBinding = i;
++    writes[i].descriptorCount = 1;
++    writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++    writes[i].pBufferInfo = &buffers[i];
++  }
++  vulkan_device->functions().vkUpdateDescriptorSets(vulkan_device->device(), 2, writes, 0, nullptr);
++  texture_cache_->UseScaledResolveBufferForRead();
++  shared_memory_->Use(VulkanSharedMemory::Usage::kComputeWrite,
++                      std::make_pair(written_address, written_length));
++  SubmitBarriers(true);
++  BindExternalComputePipeline(resolve_downscale_units_pipeline_);
++  deferred_command_buffer_.CmdVkPushConstants(resolve_downscale_pipeline_layout_,
++                                              VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
++                                              &constants);
++  deferred_command_buffer_.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE,
++                                                   resolve_downscale_pipeline_layout_, 0, 1,
++                                                   &descriptor_set, 0, nullptr);
++  deferred_command_buffer_.CmdVkDispatch((constants.tile_count + 63) / 64, 1, 1);
++  // Textures in the range are loaded from the 1x copy from now on.
++  texture_cache_->UnmarkRangeAsScaledResolved(written_address, written_length);
++}
++#endif
++
+ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+   const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();

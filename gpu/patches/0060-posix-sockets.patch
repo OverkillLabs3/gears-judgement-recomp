@@ -1,0 +1,300 @@
+Linux and macOS: sockets for titles that use the numbers of Winsock. Their options, FIONBIO and error codes are
+translated, select gets a real count, and a port below 1024, which Linux keeps for the administrator, is replaced by a
+free one. Judgment hosts a session for the solo campaign too. Without it the server never opened, the game went on as
+a plain single player, and the level was never loaded.
+
+diff --git a/include/rex/net/socket.h b/include/rex/net/socket.h
+index f107c8a5..c84725a1 100644
+--- a/include/rex/net/socket.h
++++ b/include/rex/net/socket.h
+@@ -13,5 +13,12 @@ constexpr SocketHandle kInvalidSocket = -1;
+ 
+ int socket_close(SocketHandle handle);
+ int socket_ioctl(SocketHandle handle, uint32_t cmd, uint8_t* arg);
++#ifndef _WIN32
++// The guest uses the numbers of Winsock, which other systems do not share.
++// The last error of a socket call as a Winsock error.
++uint32_t socket_last_error();
++// setsockopt with a Winsock level and option and a big-endian value.
++int socket_set_option(SocketHandle handle, uint32_t level, uint32_t option, const void* value, uint32_t length);
++#endif
+ 
+ }  // namespace rex::net
+diff --git a/src/core/socket_posix.cpp b/src/core/socket_posix.cpp
+index b4b885a3..0c01faef 100644
+--- a/src/core/socket_posix.cpp
++++ b/src/core/socket_posix.cpp
+@@ -3,9 +3,17 @@
+ 
+ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
+ 
++#include <cerrno>
++
++#include <netinet/in.h>
++#include <netinet/tcp.h>
+ #include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <sys/time.h>
+ #include <unistd.h>
+ 
++#include <rex/memory/utils.h>
++
+ namespace rex::net {
+ 
+ int socket_close(SocketHandle handle) {
+@@ -13,7 +21,89 @@ int socket_close(SocketHandle handle) {
+ }
+ 
+ int socket_ioctl(SocketHandle handle, uint32_t cmd, uint8_t* arg) {
+-  return ioctl(static_cast<int>(handle), cmd, arg);
++  // Winsock's numbers, and big-endian values.
++  constexpr uint32_t kFionbio = 0x8004667E, kFionread = 0x4004667F;
++  if (cmd != kFionbio && cmd != kFionread) {
++    errno = EINVAL;
++    return -1;
++  }
++  int value = cmd == kFionbio ? int(memory::load_and_swap<uint32_t>(arg) != 0) : 0;
++  const int result = ioctl(static_cast<int>(handle), cmd == kFionbio ? FIONBIO : FIONREAD, &value);
++  if (result == 0 && cmd == kFionread) {
++    memory::store_and_swap<uint32_t>(arg, uint32_t(value));
++  }
++  return result;
++}
++
++uint32_t socket_last_error() {
++  switch (errno) {
++    case 0: return 0;
++    case EINTR: return 10004;
++    case EBADF: return 10009;
++    case EACCES:
++    case EPERM: return 10013;
++    case EFAULT: return 10014;
++    case EINVAL: return 10022;
++    case EMFILE: return 10024;
++    case EAGAIN: return 10035;
++    case EINPROGRESS: return 10036;
++    case EALREADY: return 10037;
++    case ENOTSOCK: return 10038;
++    case EDESTADDRREQ: return 10039;
++    case EMSGSIZE: return 10040;
++    case ENOPROTOOPT: return 10042;
++    case EPROTONOSUPPORT: return 10043;
++    case EOPNOTSUPP: return 10045;
++    case EAFNOSUPPORT: return 10047;
++    case EADDRINUSE: return 10048;
++    case EADDRNOTAVAIL: return 10049;
++    case ENETDOWN: return 10050;
++    case ENETUNREACH: return 10051;
++    case ECONNABORTED: return 10053;
++    case EPIPE:
++    case ECONNRESET: return 10054;
++    case ENOBUFS: return 10055;
++    case EISCONN: return 10056;
++    case ENOTCONN: return 10057;
++    case ETIMEDOUT: return 10060;
++    case ECONNREFUSED: return 10061;
++    case EHOSTUNREACH: return 10065;
++    default: return 10022;
++  }
++}
++
++int socket_set_option(SocketHandle handle, uint32_t level, uint32_t option, const void* value, uint32_t length) {
++  const int fd = static_cast<int>(handle);
++  if (length < sizeof(uint32_t)) {
++    errno = EFAULT;
++    return -1;
++  }
++  int number = int(memory::load_and_swap<uint32_t>(value));
++  if (level == IPPROTO_TCP && option == 1) {
++    return setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &number, sizeof(number));
++  }
++  if (level != 0xFFFF) {
++    errno = ENOPROTOOPT;
++    return -1;
++  }
++  switch (option) {
++    case 0x0004: return setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &number, sizeof(number));
++    case 0x0008: return setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &number, sizeof(number));
++    case 0x0020: return setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &number, sizeof(number));
++    case 0x0080: {  // two 16-bit numbers there, two ints here
++      const auto* halves = static_cast<const uint8_t*>(value);
++      linger lingering{memory::load_and_swap<uint16_t>(halves), memory::load_and_swap<uint16_t>(halves + 2)};
++      return setsockopt(fd, SOL_SOCKET, SO_LINGER, &lingering, sizeof(lingering));
++    }
++    case 0x1001: return setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &number, sizeof(number));
++    case 0x1002: return setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &number, sizeof(number));
++    case 0x1005:
++    case 0x1006: {  // milliseconds
++      const timeval time{number / 1000, (number % 1000) * 1000};
++      return setsockopt(fd, SOL_SOCKET, option == 0x1005 ? SO_SNDTIMEO : SO_RCVTIMEO, &time, sizeof(time));
++    }
++    default: errno = ENOPROTOOPT; return -1;
++  }
+ }
+ 
+ }  // namespace rex::net
+diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
+index 6e9ac8ae..afe19939 100644
+--- a/src/kernel/xam/xam_net.cpp
++++ b/src/kernel/xam/xam_net.cpp
+@@ -12,6 +12,7 @@
+ // Disable warnings about unused parameters for kernel functions
+ #pragma GCC diagnostic ignored "-Wunused-parameter"
+ 
++#include <algorithm>
+ #include <cstring>
+ 
+ #if REX_PLATFORM_MAC
+@@ -24,6 +25,7 @@
+ #include <rex/kernel/xboxkrnl/error.h>
+ #include <rex/kernel/xboxkrnl/threading.h>
+ #include <rex/logging.h>
++#include <rex/net/socket.h>
+ #include <rex/hook.h>
+ #include <rex/types.h>
+ #include <rex/string.h>
+@@ -578,6 +580,18 @@ u32 NetDll_inet_addr_entry(mapped_string addr_ptr) {
+   return rex::byte_swap(addr);
+ }
+ 
++namespace {
++// Keeps the error of a failed call for WSAGetLastError.
++int NoteSocketError(int result) {
++#if !REX_PLATFORM_WIN32
++  if (result == -1) {
++    XThread::SetLastError(net::socket_last_error());
++  }
++#endif
++  return result;
++}
++}  // namespace
++
+ u32 NetDll_socket_entry(u32 caller, u32 af, u32 type, u32 protocol) {
+   auto socket = object_ref<XSocket>(new XSocket(REX_KERNEL_STATE()));
+   X_STATUS result =
+@@ -624,7 +638,7 @@ i32 NetDll_shutdown_entry(u32 caller, u32 socket_handle, i32 how) {
+     uint32_t error_code = WSAGetLastError();
+     XThread::SetLastError(error_code);
+ #else
+-    XThread::SetLastError(0x0);
++    XThread::SetLastError(net::socket_last_error());
+ #endif
+   }
+   return ret;
+@@ -782,6 +796,11 @@ struct host_set {
+   void Store(fd_set* native_set) {
+     FD_ZERO(native_set);
+     for (uint32_t i = 0; i < this->count; ++i) {
++#if !REX_PLATFORM_WIN32
++      if (this->sockets[i]->native_handle() >= FD_SETSIZE) {
++        continue;
++      }
++#endif
+       FD_SET(this->sockets[i]->native_handle(), native_set);
+     }
+   }
+@@ -790,6 +809,11 @@ struct host_set {
+     uint32_t new_count = 0;
+     for (uint32_t i = 0; i < this->count; ++i) {
+       auto socket = this->sockets[i];
++#if !REX_PLATFORM_WIN32
++      if (socket->native_handle() >= FD_SETSIZE) {
++        continue;
++      }
++#endif
+       if (FD_ISSET(socket->native_handle(), native_set)) {
+         this->sockets[new_count++] = socket;
+       }
+@@ -828,6 +852,15 @@ i32 NetDll_select_entry(i32 caller, i32 nfds, ppc_ptr_t<x_fd_set> readfds,
+                                              reinterpret_cast<int32_t*>(&timeout.tv_usec));
+     timeout_in = &timeout;
+   }
++#if !REX_PLATFORM_WIN32
++  // Winsock ignores the count, so titles pass anything.
++  nfds = 0;
++  for (const host_set* set : {&host_readfds, &host_writefds, &host_exceptfds}) {
++    for (uint32_t i = 0; i < set->count; ++i) {
++      nfds = std::max(int32_t(nfds), int32_t(set->sockets[i]->native_handle()) + 1);
++    }
++  }
++#endif
+   int ret = select(nfds, readfds ? &native_readfds : nullptr, writefds ? &native_writefds : nullptr,
+                    exceptfds ? &native_exceptfds : nullptr, timeout_in);
+   if (readfds) {
+@@ -855,7 +888,7 @@ u32 NetDll_recv_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 bu
+     return -1;
+   }
+ 
+-  return socket->Recv(buf_ptr, buf_len, flags);
++  return NoteSocketError(socket->Recv(buf_ptr, buf_len, flags));
+ }
+ 
+ u32 NetDll_recvfrom_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 buf_len,
+@@ -891,7 +924,7 @@ u32 NetDll_recvfrom_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u3
+     uint32_t error_code = WSAGetLastError();
+     XThread::SetLastError(error_code);
+ #else
+-    XThread::SetLastError(0x0);
++    XThread::SetLastError(net::socket_last_error());
+ #endif
+   }
+ 
+@@ -906,7 +939,7 @@ u32 NetDll_send_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 bu
+     return -1;
+   }
+ 
+-  return socket->Send(buf_ptr, buf_len, flags);
++  return NoteSocketError(socket->Send(buf_ptr, buf_len, flags));
+ }
+ 
+ u32 NetDll_sendto_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 buf_len, u32 flags,
+@@ -919,7 +952,7 @@ u32 NetDll_sendto_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32
+   }
+ 
+   N_XSOCKADDR_IN native_to(to_ptr);
+-  return socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
++  return NoteSocketError(socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len));
+ }
+ 
+ u32 NetDll___WSAFDIsSet_entry(u32 socket_handle, ppc_ptr_t<x_fd_set> fd_set) {
+diff --git a/src/system/xsocket.cpp b/src/system/xsocket.cpp
+index 0b966267..48920f06 100644
+--- a/src/system/xsocket.cpp
++++ b/src/system/xsocket.cpp
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <cerrno>
+ #include <cstring>
+ 
+ #include <rex/kernel/xam/module.h>
+@@ -81,7 +82,11 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
+     return X_STATUS_SUCCESS;
+   }
+ 
++#if REX_PLATFORM_WIN32
+   int ret = setsockopt(native_handle_, level, optname, (char*)optval_ptr, optlen);
++#else
++  int ret = rex::net::socket_set_option(native_handle_, level, optname, optval_ptr, optlen);
++#endif
+   if (ret < 0) {
+     // TODO: WSAGetLastError()
+     return X_STATUS_UNSUCCESSFUL;
+@@ -116,6 +121,16 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+ 
+ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
+   int ret = bind(native_handle_, (sockaddr*)name, name_len);
++#if !REX_PLATFORM_WIN32
++  // The console's titles use ports from 1000 up, and Linux keeps those below 1024 for the administrator. A game that
++  // cannot open its port gives up on hosting, which some need for playing alone too. Any free port does for that.
++  if (ret < 0 && errno == EACCES) {
++    const uint16_t wanted = name->sin_port;
++    name->sin_port = 0;
++    ret = bind(native_handle_, (sockaddr*)name, name_len);
++    name->sin_port = wanted;
++  }
++#endif
+   if (ret < 0) {
+     return X_STATUS_UNSUCCESSFUL;
+   }

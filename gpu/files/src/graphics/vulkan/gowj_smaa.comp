@@ -1,0 +1,45 @@
+#version 450
+// gowj - SMAA 1x (Jimenez et al., MIT) for the Vulkan renderer: the passes of src/fsr/gowj_smaa.hlsl as compute shaders.
+// PASS 0 finds edges, 1 computes blending weights, 2 blends the picture. tools/build_smaa_spirv.sh makes
+// gowj_smaa_spirv.h from this file and third_party/smaa/SMAA.hlsl.
+#extension GL_GOOGLE_include_directive : require
+
+layout(push_constant) uniform Constants { vec4 rt_metrics; };  // 1/w, 1/h, w, h
+
+#define SMAA_RT_METRICS rt_metrics
+#define SMAA_GLSL_4 1
+#define SMAA_PRESET_ULTRA 1
+// Compute shaders cannot discard; an empty edge is what the cleared target of the Direct3D version has there.
+#define discard return vec2(0.0)
+#include "SMAA.hlsl"
+#undef discard
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D tex_0;
+layout(binding = 1) uniform sampler2D tex_1;
+layout(binding = 2) uniform sampler2D tex_2;
+#if PASS == 2
+layout(binding = 3, rgb10_a2) uniform writeonly image2D target;
+#else
+layout(binding = 3, rgba8) uniform writeonly image2D target;
+#endif
+
+void main() {
+  const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(vec2(pixel), rt_metrics.zw))) return;
+  const vec2 uv = (vec2(pixel) + 0.5) * rt_metrics.xy;
+#if PASS == 0
+  vec4 offsets[3];
+  SMAAEdgeDetectionVS(uv, offsets);
+  imageStore(target, pixel, vec4(SMAALumaEdgeDetectionPS(uv, offsets, tex_0), 0.0, 0.0));
+#elif PASS == 1
+  vec4 offsets[3];
+  vec2 position;
+  SMAABlendingWeightCalculationVS(uv, position, offsets);
+  imageStore(target, pixel, SMAABlendingWeightCalculationPS(uv, position, offsets, tex_0, tex_1, tex_2, vec4(0.0)));
+#else
+  vec4 offsets;
+  SMAANeighborhoodBlendingVS(uv, offsets);
+  imageStore(target, pixel, vec4(SMAANeighborhoodBlendingPS(uv, offsets, tex_0, tex_1).rgb, 1.0));
+#endif
+}

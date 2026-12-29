@@ -44,12 +44,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 libstdc++-14-dev cmake ninja-build pkg-config \
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19 libstdc++-14-dev cmake ninja-build pkg-config \
             curl patchelf squashfs-tools libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxrandr-dev libxi-dev \
             libxcursor-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libdecor-0-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libdrm-dev libgbm-dev
-          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
-          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-18 100
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
+          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
 
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'

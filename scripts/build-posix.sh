@@ -3,7 +3,7 @@
 #
 #   scripts/build-posix.sh [--version <v>] [--jobs <n>] [--no-package]
 #
-# Needs game/default.xex from your own copy of the game, git, cmake 3.25, ninja, python3 and clang 18 or newer.
+# Needs game/default.xex from your own copy of the game, git, cmake 3.25, ninja, python3 and clang 19 or newer.
 # The first run downloads the ReXGlue SDK, compiles it, translates default.xex into C++ and compiles that.
 # Everything lands in out/. The packages (see BUILDING.md, "Linux and macOS"):
 #   Linux   out/linux/GearsOfWarJudgment-<v>-<arch>.AppImage
@@ -31,6 +31,8 @@ step() { printf '\n== %s\n' "$1"; }
 for tool in git cmake ninja python3 clang clang++; do
     command -v "$tool" > /dev/null || { echo "$tool was not found." >&2; exit 1; }
 done
+# clang 18 does not get std::expected from libstdc++, which the SDK uses.
+[ "$(uname -s)" != Linux ] || [ "$(clang -dumpversion | cut -d. -f1)" -ge 19 ] || { echo "clang 19 or newer is needed, this is $(clang -dumpversion)." >&2; exit 1; }
 [ -f game/default.xex ] || { echo "game/default.xex is missing. Copy it from your own copy of the game." >&2; exit 1; }
 
 # ---- the SDK: the same commit and patches as scripts/build-gpu.ps1
@@ -50,23 +52,32 @@ if [ "$(cat "$work/patched.txt" 2> /dev/null)" != "$want" ]; then
     git -C "$sdk" checkout -f "$sdk_commit"
     git -C "$sdk" clean -fdq -e out
     git -C "$sdk" submodule update --init --recursive --depth 1 --jobs 8
+    git -C "$sdk" submodule foreach -q --recursive 'git checkout -q -f .'  # some patches change MoltenVK
     for patch in gpu/patches/*.patch; do
         git -C "$sdk" apply --ignore-whitespace --whitespace=nowarn "$repo/$patch"
     done
     cp -R gpu/files/. "$sdk/"
+    mkdir -p "$sdk/src/graphics/vulkan/smaa" && cp third_party/smaa/{AreaTex,SearchTex}.h "$sdk/src/graphics/vulkan/smaa/"
     printf '%s' "$want" > "$work/patched.txt"
 fi
+# Without this the programs only start on the macOS they were built on. The app says the same number (package-macos.sh).
+system=()
+[ "$preset" != mac-arm64 ] || system=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3)
 step 'Building the runtime'
-(cd "$sdk" && cmake --preset "$preset" && cmake --build --preset "$preset-release" --target install -j "$jobs")
+(cd "$sdk" && cmake --preset "$preset" ${system[@]+"${system[@]}"} && cmake --build --preset "$preset-release" --target install -j "$jobs")
 installed=$sdk/out/install/$preset
 
 # ---- the game
 step 'Generating C++ from default.xex'
-"$installed/bin/rexglue" codegen gowj_manifest.toml
+# The translator only looks at default.xex and the manifest; after a change of its own patches it has to be told.
+again=
+[ "$(cat "$work/translated.txt" 2> /dev/null)" = "$want" ] || again=--ignore-stamp
+"$installed/bin/rexglue" codegen $again gowj_manifest.toml
+printf '%s' "$want" > "$work/translated.txt"
 step 'Building the game (about 240 large files)'
 build=$work/game-$preset
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-    "-DCMAKE_PREFIX_PATH=$installed" -DGOWJ_PACKAGE=OFF
+    "-DCMAKE_PREFIX_PATH=$installed" -DGOWJ_PACKAGE=OFF ${system[@]+"${system[@]}"}
 # The freshness check fails once if a source patcher ran after ninja planned its work; the second build settles it.
 cmake --build "$build" --target gowj -j "$jobs" || cmake --build "$build" --target gowj -j "$jobs"
 

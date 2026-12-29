@@ -1,0 +1,18 @@
+Linux and macOS: no folder names of the build machine in the libraries.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d5debdb8..5073ca3b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -241,6 +241,11 @@ if(REXGLUE_BUILD_TESTS)
+ endif()
+ 
+ # Third-party dependencies (vendored sources only)
++if(NOT WIN32)
++    # No folder names of the build machine in the libraries.
++    string(APPEND CMAKE_C_FLAGS " -ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=sdk")
++    string(APPEND CMAKE_CXX_FLAGS " -ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=sdk")
++endif()
+ add_subdirectory(thirdparty)
+ 
+ # Enable warnings after thirdparty

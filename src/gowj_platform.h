@@ -101,6 +101,12 @@ inline void NoteKeyState(int, bool) {}
 #else
 void NoteKeyState(int virtual_key, bool down);
 #endif
+#ifndef _WIN32
+// The primary screen in pixels. False while there is none yet.
+bool DesktopMode(uint32_t* width, uint32_t* height, uint32_t* hz);
+// Passes SMAA, FSR 1 and its sharpness on to the renderer when they change. Once a frame.
+void SyncPictureSettings();
+#endif
 // The value of an environment variable that holds a path, or an empty path.
 std::filesystem::path EnvironmentPath(const char* name);
 // A message box on Windows; elsewhere the launcher shows what the game prints.

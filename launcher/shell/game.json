@@ -105,8 +105,7 @@
           "d3d12_allow_variable_refresh_rate_and_tearing": "true"
          }
         }
-       ],
-       "WindowsOnly": true
+       ]
       },
       {
        "Id": "showfps",
@@ -127,8 +126,7 @@
           "gowj_show_fps": "true"
          }
         }
-       ],
-       "WindowsOnly": true
+       ]
       }
      ],
      "PosixNote": ""
@@ -242,8 +240,7 @@
           "gowj_screen_shape": "\"16:9\""
          }
         }
-       ],
-       "WindowsOnly": true
+       ]
       },
       {
        "Id": "fullscreen",
@@ -559,8 +556,7 @@
          }
         }
        ],
-       "Show": "upscaler=1",
-       "WindowsOnly": true
+       "Show": "upscaler=1"
       },
       {
        "Id": "fsr",
@@ -582,8 +578,7 @@
          }
         }
        ],
-       "Show": "upscaler=1",
-       "WindowsOnly": true
+       "Show": "upscaler=1"
       },
       {
        "Id": "sharpness",
@@ -597,8 +592,7 @@
        "Default": 0.5,
        "Unit": "",
        "Scale": 1,
-       "Format": "0.####",
-       "WindowsOnly": true
+       "Format": "0.####"
       }
      ]
     }
@@ -722,8 +716,7 @@
          }
         }
        ],
-       "Show": "quality=0,1",
-       "WindowsOnly": true
+       "Show": "quality=0,1"
       }
      ]
     },

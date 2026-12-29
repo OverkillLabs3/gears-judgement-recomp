@@ -1,0 +1,19 @@
+Vulkan: occlusion queries count the samples. Without the precise flag a driver may answer with any number that is not
+zero, and Metal does; the game sizes the glow of lights by the count.
+
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index 0620df3a..d20279ab 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -4899,7 +4899,10 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(uint32_t sample_count_addr
+ 
+   EndRenderPass();
+   deferred_command_buffer_.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
+-  deferred_command_buffer_.CmdVkBeginQuery(occlusion_query_pool_, host_index, 0);
++  // The game needs the number of the samples, not only whether there are any.
++  deferred_command_buffer_.CmdVkBeginQuery(
++      occlusion_query_pool_, host_index,
++      GetVulkanDevice()->properties().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+   active_occlusion_query_.sample_count_address = sample_count_address;
+   active_occlusion_query_.host_index = host_index;
+   active_occlusion_query_.valid = true;

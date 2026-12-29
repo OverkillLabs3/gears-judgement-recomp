@@ -38,7 +38,7 @@ printf '#!/bin/bash\n# The app may sit in a read-only place, so the data goes to
 chmod 755 "$res/usr/bin/start-game" "$app/Contents/MacOS/GearsOfWarJudgment"
 
 cmake -S "$shell/posix" -B "$out/launcher" -DIMGUI_DIR="$repo/third_party/imgui" -DSDL3_SOURCE="$sdl" \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
 cmake --build "$out/launcher" -j "$(getconf _NPROCESSORS_ONLN)"
 cp "$out/launcher/launcher" "$res/usr/bin/launcher"
 

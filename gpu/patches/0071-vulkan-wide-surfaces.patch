@@ -1,0 +1,75 @@
+Vulkan: pictures wider and taller than 16:9. With gpu_native_surfaces the bases of the render targets have 12 bits (0016);
+the resolves, the dump shader and the framebuffer keys of the Vulkan renderer still took 11, and the scene stayed black.
+
+diff --git a/include/rex/graphics/vulkan/render_target_cache.h b/include/rex/graphics/vulkan/render_target_cache.h
+index 3cca1ca2..9181102f 100644
+--- a/include/rex/graphics/vulkan/render_target_cache.h
++++ b/include/rex/graphics/vulkan/render_target_cache.h
+@@ -399,14 +399,14 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+ 
+     // Same as RenderTargetKey::pitch_tiles_at_32bpp.
+     uint32_t pitch_tiles_at_32bpp : 8;  // 8
+-    // [0, 2047].
+-    uint32_t depth_base_tiles : xenos::kEdramBaseTilesBits;    // 19
+-    uint32_t color_0_base_tiles : xenos::kEdramBaseTilesBits;  // 30
++    // [0, 4095], 12 bits with gpu_native_surfaces.
++    uint32_t depth_base_tiles : xenos::kEdramVirtualBaseTilesBits;    // 20
++    uint32_t color_0_base_tiles : xenos::kEdramVirtualBaseTilesBits;  // 32
+ 
+-    uint32_t color_1_base_tiles : xenos::kEdramBaseTilesBits;  // 43
+-    uint32_t color_2_base_tiles : xenos::kEdramBaseTilesBits;  // 54
++    uint32_t color_1_base_tiles : xenos::kEdramVirtualBaseTilesBits;  // 44
++    uint32_t color_2_base_tiles : xenos::kEdramVirtualBaseTilesBits;  // 56
+ 
+-    uint32_t color_3_base_tiles : xenos::kEdramBaseTilesBits;  // 75
++    uint32_t color_3_base_tiles : xenos::kEdramVirtualBaseTilesBits;  // 76
+ 
+     // Including all the padding, for a stable hash.
+     FramebufferKey() { Reset(); }
+@@ -701,9 +701,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+     uint32_t offsets;
+     struct {
+       // May be beyond the EDRAM tile count in case of EDRAM addressing
+-      // wrapping, thus + 1 bit.
+-      uint32_t dispatch_first_tile : xenos::kEdramBaseTilesBits + 1;
+-      uint32_t source_base_tiles : xenos::kEdramBaseTilesBits;
++      // wrapping, thus + 1 bit. Both are in the ownership map's address space,
++      // with 12-bit render target bases with gpu_native_surfaces; the dump
++      // shader wraps the EDRAM buffer address to xenos::kEdramTileCount.
++      uint32_t dispatch_first_tile : xenos::kEdramVirtualBaseTilesBits + 1;
++      uint32_t source_base_tiles : xenos::kEdramVirtualBaseTilesBits;
+     };
+     DumpOffsets() : offsets(0) { static_assert_size(*this, sizeof(offsets)); }
+     bool operator==(const DumpOffsets& other_offsets) const {
+diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+index d5188c87..45f1c397 100644
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -1211,8 +1211,7 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+           uint32_t dump_row_length_used;
+           uint32_t dump_rows;
+           uint32_t dump_pitch;
+-          GetResolveCopyEdramTileSpan(resolve_info, dump_base, dump_row_length_used, dump_rows,
+-                                      dump_pitch);
++          GetResolveCopyEdramTileSpan(resolve_info, dump_base, dump_row_length_used, dump_rows, dump_pitch);
+           if (!DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch)) {
+             REXGPU_ERROR("VulkanRenderTargetCache: Failed to dump host render targets for resolve");
+             return false;
+@@ -5601,7 +5600,7 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
+       builder.createAccessChain(spv::StorageClassPushConstant, push_constants, id_vector_temp),
+       spv::NoPrecision);
+   spv::Id const_edram_base_tiles_bits_plus_1 =
+-      builder.makeUintConstant(xenos::kEdramBaseTilesBits + 1);
++      builder.makeUintConstant(xenos::kEdramVirtualBaseTilesBits + 1);
+   spv::Id edram_tile_index_non_wrapped =
+       builder.createBinOp(spv::OpIAdd, type_uint,
+                           builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
+@@ -5642,7 +5641,7 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
+       spv::OpISub, type_uint, edram_tile_index_non_wrapped,
+       builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
+                           const_edram_base_tiles_bits_plus_1,
+-                          builder.makeUintConstant(xenos::kEdramBaseTilesBits)));
++                          builder.makeUintConstant(xenos::kEdramVirtualBaseTilesBits)));
+   // Split the linear tile index in the source texture into X and Y in tiles.
+   spv::Id source_pitch_tiles =
+       builder.createTriOp(spv::OpBitFieldUExtract, type_uint, pitches_constant,

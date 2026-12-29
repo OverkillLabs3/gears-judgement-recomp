@@ -1,0 +1,22 @@
+Vulkan: every vertex buffer is requested again in a new frame, as 0029 does for Direct3D. A buffer that the CPU had
+rewritten in place kept the data of an earlier frame as long as its address and size stayed the same.
+
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index 2cd360a9..0620df3a 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -4005,11 +4005,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+           return false;
+       }
+       VertexBufferState& state = vertex_buffer_states_[vfetch_index];
+-      if (state.address == vfetch_constant.address && state.size == vfetch_constant.size) {
+-        vertex_buffers_in_sync_[vfetch_index >> 6] |= vfetch_bit;
+-        shared_memory_->NoteUse(vfetch_constant.address << 2, vfetch_constant.size << 2);
+-        continue;
+-      }
++      // The bit is cleared at every swap so that each buffer is requested again in a new frame: the CPU
++      // may have rewritten it in place. Skipping the request because the address and the size are
++      // unchanged left the data of an earlier frame in the shared memory.
+       if (!shared_memory_->RequestRange(vfetch_constant.address << 2, vfetch_constant.size << 2)) {
+         REXGPU_ERROR(
+             "Failed to request vertex buffer at 0x{:08X} (size {}) in the shared "

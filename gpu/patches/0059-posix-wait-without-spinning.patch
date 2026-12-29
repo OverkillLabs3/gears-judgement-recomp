@@ -1,0 +1,20 @@
+Waiting for several objects slept for the rest of the time in whole milliseconds. The alertable waits go in steps of 1 ms, so
+that was always 0 and the thread span: the audio worker used 63 % of a processor on an M1 while it did nothing.
+
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index 9ac8d15..0ac8441 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -414,9 +414,9 @@ class PosixConditionBase {
+       if (timeout == std::chrono::milliseconds::max()) {
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+       } else {
+-        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
+-        auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
+-        std::this_thread::sleep_for(sleep_time);
++        // Not in whole milliseconds: the last one, and with it every alertable wait, would be 0 and spin.
++        std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(
++            end_time - now, std::chrono::milliseconds(1)));
+       }
+     }
+   }

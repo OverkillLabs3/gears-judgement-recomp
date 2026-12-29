@@ -1,0 +1,127 @@
+Vulkan: the pipelines of the whole game ahead of time, as the Direct3D 12 version has them. The work is done by
+gowj_prepare.cpp (gpu/files), which explains it; here are the hooks. A game started for the first time on a computer
+compiles the 10,038 pipelines of the list beside the title screen.
+
+diff --git a/include/rex/graphics/vulkan/pipeline_cache.h b/include/rex/graphics/vulkan/pipeline_cache.h
+index 7b938b97..4413eb88 100644
+--- a/include/rex/graphics/vulkan/pipeline_cache.h
++++ b/include/rex/graphics/vulkan/pipeline_cache.h
+@@ -356,10 +356,13 @@ class VulkanPipelineCache {
+   VkShaderModule GetTessellationControlShader(Shader::HostVertexShaderType host_vertex_shader_type,
+                                               xenos::TessellationMode tessellation_mode);
+   VkShaderModule GetGeometryShader(GeometryShaderKey key);
++  // The shaders may be given by the caller if they are not in the cache.
+   bool TryGetPipelineCreationArgumentsForDescription(
+       const PipelineDescription& description,
+       std::pair<const PipelineDescription, Pipeline>* pipeline,
+-      PipelineCreationArguments& creation_arguments, bool for_placeholder = false);
++      PipelineCreationArguments& creation_arguments, bool for_placeholder = false,
++      VulkanShader::VulkanTranslation* given_vertex_shader = nullptr,
++      VulkanShader::VulkanTranslation* given_pixel_shader = nullptr);
+ 
+   // Can be called from creation threads - all needed data must be fully set up
+   // at the point of the call: shaders must be translated, and the pipeline
+@@ -371,6 +374,16 @@ class VulkanPipelineCache {
+   void CreateQueuedPipelinesOnProcessorThread();
+   void ProcessDeferredPipelineDestructions(bool force_all);
+ 
++  // Pipelines of the whole game ahead of time (gowj_prepare.cpp).
++  bool DescribePreparedPipeline(const uint32_t* record, PipelineDescription& out) const;
++  void StartPreparing(const std::filesystem::path& cache_root);
++  void StopPreparing();
++  void Prepare(const std::filesystem::path& folder);
++  std::thread prepare_thread_;
++  std::atomic<bool> prepare_stop_{false};
++  // Layouts and internal shaders are looked up by the game's thread and by those that prepare.
++  std::mutex creation_arguments_lock_;
++
+   VulkanCommandProcessor& command_processor_;
+   const RegisterFile& register_file_;
+   VulkanRenderTargetCache& render_target_cache_;
+diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
+index 31fc3624..5789128a 100644
+--- a/src/graphics/CMakeLists.txt
++++ b/src/graphics/CMakeLists.txt
+@@ -47,6 +47,7 @@ set(REXGPU_XENOS_VULKAN_SOURCES
+     vulkan/deferred_command_buffer.cpp
+     vulkan/command_processor.cpp
+     vulkan/pipeline_cache.cpp
++    $<$<NOT:$<PLATFORM_ID:Windows>>:vulkan/gowj_prepare.cpp>
+     vulkan/primitive_processor.cpp
+     vulkan/render_target_cache.cpp
+     vulkan/shader.cpp
+diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+index 91ac08f6..7dcbd009 100644
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -712,6 +712,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   storage_write_thread_ = rex::thread::Thread::Create({}, [this]() { StorageWriteThread(); });
+   assert_not_null(storage_write_thread_);
+   storage_write_thread_->set_name("Vulkan Storage writer");
++#if !REX_PLATFORM_WIN32
++  StartPreparing(cache_root);
++#endif
+ }
+ 
+ void VulkanPipelineCache::ShutdownShaderStorage() {
+@@ -792,6 +795,9 @@ void VulkanPipelineCache::EndSubmission() {
+ }
+ 
+ void VulkanPipelineCache::Shutdown() {
++#if !REX_PLATFORM_WIN32
++  StopPreparing();
++#endif
+   // Shut down creation threads before destroying any pipelines they may touch.
+   if (!creation_threads_.empty()) {
+     {
+@@ -2879,7 +2885,9 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
+ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+     const PipelineDescription& description,
+     std::pair<const PipelineDescription, Pipeline>* pipeline,
+-    PipelineCreationArguments& creation_arguments, bool for_placeholder) {
++    PipelineCreationArguments& creation_arguments, bool for_placeholder,
++    VulkanShader::VulkanTranslation* given_vertex_shader,
++    VulkanShader::VulkanTranslation* given_pixel_shader) {
+   auto fail = [&](const char* reason) {
+     REXGPU_ERROR(
+         "VulkanPipelineCache: TryGetPipelineCreationArgumentsForDescription "
+@@ -2899,12 +2907,15 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+     return fail("pipeline_requirements_not_met");
+   }
+ 
+-  auto vertex_shader_it = shaders_.find(description.vertex_shader_hash);
+-  if (vertex_shader_it == shaders_.end()) {
+-    return fail("vertex_shader_not_found");
++  auto* vertex_shader = given_vertex_shader;
++  if (!vertex_shader) {
++    auto vertex_shader_it = shaders_.find(description.vertex_shader_hash);
++    if (vertex_shader_it == shaders_.end()) {
++      return fail("vertex_shader_not_found");
++    }
++    vertex_shader = static_cast<VulkanShader::VulkanTranslation*>(
++        vertex_shader_it->second->GetTranslation(description.vertex_shader_modification));
+   }
+-  auto* vertex_shader = static_cast<VulkanShader::VulkanTranslation*>(
+-      vertex_shader_it->second->GetTranslation(description.vertex_shader_modification));
+   if (!vertex_shader || !vertex_shader->is_translated() || !vertex_shader->is_valid()) {
+     return fail("vertex_shader_translation_missing_or_invalid");
+   }
+@@ -2914,8 +2925,8 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+       vertex_shader_modification.vertex.host_vertex_shader_type;
+   bool tessellated = Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
+ 
+-  VulkanShader::VulkanTranslation* pixel_shader = nullptr;
+-  if (description.pixel_shader_hash && !for_placeholder) {
++  VulkanShader::VulkanTranslation* pixel_shader = given_pixel_shader;
++  if (description.pixel_shader_hash && !for_placeholder && !pixel_shader) {
+     auto pixel_shader_it = shaders_.find(description.pixel_shader_hash);
+     if (pixel_shader_it == shaders_.end()) {
+       return fail("pixel_shader_not_found");
+@@ -2929,6 +2940,7 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+   SpirvShaderTranslator::Modification pixel_shader_modification(
+       description.pixel_shader_modification);
+ 
++  std::lock_guard<std::mutex> creation_arguments_lock(creation_arguments_lock_);
+   VkShaderModule tessellation_vertex_shader = VK_NULL_HANDLE;
+   VkShaderModule tessellation_control_shader = VK_NULL_HANDLE;
+   uint32_t tessellation_patch_control_points = 0;

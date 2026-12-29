@@ -1,0 +1,134 @@
+Presenter outside Windows: a call for every finished guest frame, which the game's frame limiter hooks into, and no more
+endless repainting. A dialog without content keeps the UI drawer alive. Windows limits the UI by the vertical blanks, the
+other systems by nothing, so the same picture was shown more than a thousand times a second. The UI is now painted with
+each guest frame, and 30 times a second while none come.
+
+diff --git a/include/rex/ui/presenter.h b/include/rex/ui/presenter.h
+index afb4a30b..e40f2ecb 100644
+--- a/include/rex/ui/presenter.h
++++ b/include/rex/ui/presenter.h
+@@ -355,6 +355,11 @@ class Presenter {
+   // returned true. The callback must submit all updating work to the host GPU
+   // before successfully returning, and also signal all the GPU synchronization
+   // primitives required by the GuestOutputRefreshContext implementation.
++#ifndef _WIN32
++  // Called on the thread of the guest's graphics commands when a new frame is finished, before it is shown. The game
++  // glue keeps its rhythm there; on Windows it hooks the presenter's functions instead.
++  static std::atomic<void (*)()> guest_frame_finished;
++#endif
+   bool RefreshGuestOutput(uint32_t frontbuffer_width, uint32_t frontbuffer_height,
+                           uint32_t display_aspect_ratio_x, uint32_t display_aspect_ratio_y,
+                           std::function<bool(GuestOutputRefreshContext& context)> refresher);
+@@ -933,6 +938,18 @@ class Presenter {
+   // repaint request anyway.
+   std::atomic<bool> ui_thread_paint_requested_{false};
+ 
++#if !REX_PLATFORM_WIN32
++  // The UI is painted along with every guest frame. This thread asks for a paint when none has come for a while, so that
++  // the UI stays alive while the guest is loading. Repainting it all the time would show the same image over and over.
++  void UIFloorThread();
++  std::mutex ui_floor_mutex_;
++  std::condition_variable ui_floor_condition_;
++  std::thread ui_floor_thread_;
++  uint64_t ui_floor_paints_ = 0;
++  bool ui_floor_armed_ = false;
++  bool ui_floor_shutdown_ = false;
++#endif
++
+   std::mutex guest_output_paint_config_mutex_;
+   // UI thread: writable, guest output thread: read-only.
+   GuestOutputPaintConfig guest_output_paint_config_;
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index c682fea0..3b4716af 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -296,6 +296,15 @@ Presenter::~Presenter() {
+     dxgi_ui_tick_control_condition_.notify_all();
+     dxgi_ui_tick_thread_.join();
+   }
++#else
++  if (ui_floor_thread_.joinable()) {
++    {
++      std::scoped_lock<std::mutex> lock(ui_floor_mutex_);
++      ui_floor_shutdown_ = true;
++    }
++    ui_floor_condition_.notify_all();
++    ui_floor_thread_.join();
++  }
+ #endif  // XE_PLATFORM
+ 
+   if (window_) {
+@@ -541,11 +550,27 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+       request_repaint_at_tick = true;
+     }
+   }
++#if !REX_PLATFORM_WIN32
++  {
++    std::scoped_lock<std::mutex> lock(ui_floor_mutex_);
++    ++ui_floor_paints_;
++    ui_floor_armed_ = request_repaint_at_tick;
++    if (ui_floor_armed_ && !ui_floor_thread_.joinable()) {
++      ui_floor_thread_ = std::thread(&Presenter::UIFloorThread, this);
++    }
++  }
++  ui_floor_condition_.notify_all();
++  request_repaint_at_tick = false;
++#endif
+   if (request_repaint_at_tick || request_repaint_immediately) {
+     RequestPaintOrConnectionRecoveryViaWindow(request_repaint_immediately);
+   }
+ }
+ 
++#ifndef _WIN32
++std::atomic<void (*)()> Presenter::guest_frame_finished{nullptr};
++#endif
++
+ bool Presenter::RefreshGuestOutput(
+     uint32_t frontbuffer_width, uint32_t frontbuffer_height, uint32_t display_aspect_ratio_x,
+     uint32_t display_aspect_ratio_y,
+@@ -567,6 +592,11 @@ bool Presenter::RefreshGuestOutput(
+       return false;
+     }
+     guest_output_active_last_refresh_ = true;
++#ifndef _WIN32
++    if (auto* const finished = guest_frame_finished.load(std::memory_order_acquire)) {
++      finished();
++    }
++#endif
+   } else {
+     // Request presenting a blank image if there was a true image previously,
+     // but not now.
+@@ -1576,6 +1606,33 @@ void Presenter::UpdateUITicksNeededFromUIThread() {
+ #endif
+ }
+ 
++#if !REX_PLATFORM_WIN32
++void Presenter::UIFloorThread() {
++  std::unique_lock<std::mutex> lock(ui_floor_mutex_);
++  while (!ui_floor_shutdown_) {
++    if (!ui_floor_armed_) {
++      ui_floor_condition_.wait(lock);
++      continue;
++    }
++    const uint64_t paints = ui_floor_paints_;
++    ui_floor_condition_.wait_for(lock, std::chrono::milliseconds(33),
++                                 [&] { return ui_floor_shutdown_ || ui_floor_paints_ != paints; });
++    if (ui_floor_shutdown_ || ui_floor_paints_ != paints) {
++      continue;
++    }
++    ui_floor_armed_ = false;  // the paint arms it again
++    lock.unlock();
++    {
++      std::scoped_lock<std::mutex> paint_mode_lock(paint_mode_mutex_);
++      if (paint_mode_ != PaintMode::kNone) {
++        RequestPaintOrConnectionRecoveryViaWindow(false);
++      }
++    }
++    lock.lock();
++  }
++}
++#endif
++
+ void Presenter::WaitForUITickFromUIThread() {
+ #if REX_PLATFORM_WIN32
+   if (!AreUITicksNeededFromUIThread()) {

@@ -1,0 +1,258 @@
+Vulkan: the colours and the shader rules that only the Direct3D translator had.
+
+The mix of two layers of a stacked texture was B + f * (B - A) instead of A + f * (B - A). Judgment's colour grading
+table is such a stack of 16 layers, so dark areas turned purple.
+
+Also for SPIR-V what 0031, 0032, 0034 and 0046 did for DXBC: maxas clamps at zero, a vertex fetch past the end of the
+buffer reads 0, and the passes that compute tables sample at the guest's pixel centre.
+
+diff --git a/include/rex/graphics/pipeline/shader/spirv_translator.h b/include/rex/graphics/pipeline/shader/spirv_translator.h
+index dce3dbfe..8291fb9c 100644
+--- a/include/rex/graphics/pipeline/shader/spirv_translator.h
++++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
+@@ -563,6 +563,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
+ 
+   // Returns UINT32_MAX if PsParamGen doesn't need to be written.
+   uint32_t GetPsParamGenInterpolator() const;
++  // Whether the shader is one of gpu_guest_pixel_center_ps.
++  bool IsGuestPixelCenterShader() const;
+ 
+   // Must be called before emitting any SPIR-V operations that must be in a
+   // block in translator callbacks to ensure that if the last instruction added
+diff --git a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
+index dc0f2aad..5d867105 100644
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <cstdlib>
+ #include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
+@@ -23,6 +24,7 @@
+ 
+ #include <rex/platform.h>
+ #include <rex/assert.h>
++#include <rex/graphics/flags.h>
+ #include <rex/graphics/pipeline/shader/spirv.h>
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+ #include <rex/math.h>
+@@ -1623,6 +1625,21 @@ spv::Id SpirvShaderTranslator::SpirvSmearScalarResultOrConstant(spv::Id scalar,
+   return builder_->makeCompositeConstant(vector_type, id_vector_temp_util_, is_spec_constant);
+ }
+ 
++bool SpirvShaderTranslator::IsGuestPixelCenterShader() const {
++  if (is_depth_only_fragment_shader_) {
++    return false;
++  }
++  const std::string list = REXCVAR_GET(gpu_guest_pixel_center_ps);
++  for (size_t pos = 0; pos < list.size();) {
++    const size_t end = std::min(list.find(',', pos), list.size());
++    if (end > pos && std::strtoull(list.substr(pos, end - pos).c_str(), nullptr, 16) == current_shader().ucode_data_hash()) {
++      return true;
++    }
++    pos = end + 1;
++  }
++  return false;
++}
++
+ uint32_t SpirvShaderTranslator::GetPsParamGenInterpolator() const {
+   assert_true(is_pixel_shader());
+   Modification modification = GetSpirvShaderModification();
+@@ -2912,7 +2929,9 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
+   // (per-sample if supported).
+   bool memexport_resolution_scaled = current_shader().memexport_eM_written() &&
+                                      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
+-  if (edram_fragment_shader_interlock_ || param_gen_needed || memexport_resolution_scaled ||
++  bool table_pass_scaled =
++      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) && IsGuestPixelCenterShader();
++  if (edram_fragment_shader_interlock_ || param_gen_needed || memexport_resolution_scaled || table_pass_scaled ||
+       float24_depth_from_fragment_coordinates || alpha_to_coverage_possible) {
+     input_fragment_coordinates_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassInput,
+                                                            type_float4_, "gl_FragCoord");
+@@ -3179,16 +3198,66 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
+   // references them after only initializing them conditionally, and copy
+   // interpolants to GPRs.
+   uint32_t interpolator_mask = GetModificationInterpolatorMask();
++  // The passes of gpu_guest_pixel_center_ps compute the entries of colour tables from their interpolants, see the D3D12
++  // translator: with resolution scaling every host pixel takes the values at the centre of its guest pixel. They then
++  // subtract 0.49999 texels and take the fraction, which has to be 0 or just above it. Here the interpolation itself can
++  // round below it, at 1x too, and the entry gets the value of another slice: too much blue in dark areas, and white
++  // where the game blends two tables. 2^-19 is far below what a table can show.
++  const bool table_pass = IsGuestPixelCenterShader();
++  spv::Id table_offset[2] = {spv::NoResult, spv::NoResult};
++  if (table_pass && (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
++    builder_->addCapability(spv::CapabilityDerivativeControl);
++    for (uint32_t axis = 0; axis < 2; ++axis) {
++      const float scale = float(axis ? draw_resolution_scale_y_ : draw_resolution_scale_x_);
++      const auto floor = [&](spv::Id value) {
++        return builder_->createUnaryBuiltinCall(type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor, value);
++      };
++      const auto op = [&](spv::Op code, spv::Id a, float b) {
++        return builder_->createNoContractionBinOp(code, type_float_, a, builder_->makeFloatConstant(b));
++      };
++      id_vector_temp_.clear();
++      id_vector_temp_.push_back(builder_->makeIntConstant(int(axis)));
++      const spv::Id host = floor(builder_->createLoad(
++          builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_, id_vector_temp_),
++          spv::NoPrecision));
++      const spv::Id guest = floor(op(spv::OpFMul, op(spv::OpFAdd, host, 0.5f), 1.0f / scale));
++      table_offset[axis] = builder_->createNoContractionBinOp(
++          spv::OpFSub, type_float_, op(spv::OpFAdd, op(spv::OpFMul, guest, scale), 0.5f * scale - 0.5f), host);
++    }
++  }
++  const auto load_interpolator = [&](uint32_t i) {
++    spv::Id value = builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision);
++    if (!table_pass) {
++      return value;
++    }
++    const spv::Id original = value;
++    for (uint32_t axis = 0; axis < 2; ++axis) {
++      if (table_offset[axis] != spv::NoResult) {
++        value = builder_->createNoContractionBinOp(
++            spv::OpFAdd, type_float4_, value,
++            builder_->createNoContractionBinOp(
++                spv::OpVectorTimesScalar, type_float4_,
++                builder_->createUnaryOp(axis ? spv::OpDPdyFine : spv::OpDPdxFine, type_float4_, original),
++                table_offset[axis]));
++      }
++    }
++    const spv::Id nudge = builder_->makeFloatConstant(1.0f / 524288.0f);
++    id_vector_temp_.clear();
++    id_vector_temp_.resize(4, nudge);
++    return builder_->createNoContractionBinOp(spv::OpFAdd, type_float4_, value,
++                                              builder_->makeCompositeConstant(type_float4_, id_vector_temp_));
++  };
+   for (uint32_t i = 0; i < register_count(); ++i) {
+     if (i == param_gen_interpolator) {
+       continue;
+     }
++    const spv::Id value = (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i)))
++                              ? load_interpolator(i)
++                              : const_float4_0_;
+     id_vector_temp_.clear();
+     id_vector_temp_.push_back(builder_->makeIntConstant(int(i)));
+     builder_->createStore(
+-        (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i)))
+-            ? builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision)
+-            : const_float4_0_,
++        value,
+         builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+                                     id_vector_temp_));
+   }
+diff --git a/src/graphics/pipeline/shader/spirv_translator_alu.cpp b/src/graphics/pipeline/shader/spirv_translator_alu.cpp
+index 706ac7e6..e057a520 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_alu.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_alu.cpp
+@@ -17,9 +17,19 @@
+ #include <SPIRV/GLSL.std.450.h>
+ 
+ #include <rex/assert.h>
++#include <rex/cvar.h>
++#include <rex/platform.h>
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+ #include <rex/math.h>
+ 
++#if REX_PLATFORM_WIN32
++REXCVAR_DECLARE(bool, gpu_maxas_clamp_zero);  // in the D3D12 translator, which other systems do not build
++#else
++REXCVAR_DEFINE_BOOL(gpu_maxas_clamp_zero, true, "GPU",
++                    "Clamp the address register from maxas/maxasf to 0 and above (Xenia 674870d881); "
++                    "false keeps the old -256 lower bound");
++#endif
++
+ namespace rex::graphics {
+ 
+ spv::Id SpirvShaderTranslator::ZeroIfAnyOperandIsZero(spv::Id value, spv::Id operand_0_abs,
+@@ -969,6 +979,8 @@ spv::Id SpirvShaderTranslator::ProcessScalarAluOperation(
+       GetOperandScalarXY(operand_storage[0], instr.scalar_operands[0], a, b);
+       if (instr.scalar_opcode == ucode::AluScalarOpcode::kMaxAs ||
+           instr.scalar_opcode == ucode::AluScalarOpcode::kMaxAsf) {
++        // The lower bound is 0 with gpu_maxas_clamp_zero, as in the D3D12 translator: a negative address reads constants
++        // out of range, which can lose the device on AMD.
+         // maxas: a0 = (int)clamp(floor(src0.a + 0.5), -256.0, 255.0)
+         // maxasf: a0 = (int)clamp(floor(src0.a), -256.0, 255.0)
+         spv::Id maxa_address;
+@@ -985,7 +997,7 @@ spv::Id SpirvShaderTranslator::ProcessScalarAluOperation(
+                     type_float_, ext_inst_glsl_std_450_, GLSLstd450NClamp,
+                     builder_->createUnaryBuiltinCall(type_float_, ext_inst_glsl_std_450_,
+                                                      GLSLstd450Floor, maxa_address),
+-                    builder_->makeFloatConstant(-256.0f), builder_->makeFloatConstant(255.0f))),
++                    builder_->makeFloatConstant(REXCVAR_GET(gpu_maxas_clamp_zero) ? 0.0f : -256.0f), builder_->makeFloatConstant(255.0f))),
+             var_main_address_register_);
+       }
+       if (a == b) {
+diff --git a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+index 9ce3bb4a..3be96738 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+@@ -19,6 +19,7 @@
+ #include <fmt/format.h>
+ 
+ #include <rex/assert.h>
++#include <rex/graphics/flags.h>
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+ #include <rex/math.h>
+ 
+@@ -102,6 +103,29 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+     return;
+   }
+ 
++  // Words at or past the end of the fetch buffer read as 0, as in the D3D12 translator (gpu_vfetch_bounds): games leave
++  // vertices unwritten and expect them to collapse. The end in dwords comes from the base in bits 2:31 of the first word
++  // of the fetch constant and the size in bits 2:25 of the second.
++  spv::Id bounds_end = spv::NoResult;
++  if (REXCVAR_GET(gpu_vfetch_bounds)) {
++    spv::Id fetch_constant_words[2];
++    for (uint32_t i = 0; i < 2; ++i) {
++      id_vector_temp_.clear();
++      id_vector_temp_.push_back(const_int_0_);
++      id_vector_temp_.push_back(builder_->makeIntConstant(int((fetch_constant_word_0_index + i) >> 2)));
++      id_vector_temp_.push_back(builder_->makeIntConstant(int((fetch_constant_word_0_index + i) & 3)));
++      fetch_constant_words[i] = builder_->createLoad(
++          builder_->createAccessChain(spv::StorageClassUniform, uniform_fetch_constants_, id_vector_temp_),
++          spv::NoPrecision);
++    }
++    bounds_end = builder_->createBinOp(
++        spv::OpIAdd, type_uint_,
++        builder_->createBinOp(spv::OpShiftRightLogical, type_uint_, fetch_constant_words[0],
++                              builder_->makeUintConstant(2)),
++        builder_->createTriOp(spv::OpBitFieldUExtract, type_uint_, fetch_constant_words[1],
++                              builder_->makeUintConstant(2), builder_->makeUintConstant(24)));
++  }
++
+   // Load the needed words.
+   unsigned int word_composite_indices[4] = {};
+   spv::Id word_composite_constituents[4];
+@@ -119,11 +143,15 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
+                                            builder_->makeIntConstant(int(word_offset)));
+     }
+     word_composite_indices[word_index] = word_count;
+-    // FIXME(Triang3l): Bound checking is not done here, but haven't encountered
+-    // any games relying on out-of-bounds access. On Adreno 200 on Android (LG
+-    // P705), however, words (not full elements) out of glBufferData bounds
+-    // contain 0.
+-    word_composite_constituents[word_count++] = LoadUint32FromSharedMemory(word_address);
++    spv::Id word = LoadUint32FromSharedMemory(word_address);
++    if (bounds_end != spv::NoResult) {
++      word = builder_->createTriOp(
++          spv::OpSelect, type_uint_,
++          builder_->createBinOp(spv::OpULessThan, type_bool_,
++                                builder_->createUnaryOp(spv::OpBitcast, type_uint_, word_address), bounds_end),
++          word, const_uint_0_);
++    }
++    word_composite_constituents[word_count++] = word;
+   }
+   spv::Id words;
+   if (word_count > 1) {
+@@ -2205,7 +2233,7 @@ void SpirvShaderTranslator::SampleTexture(spv::Builder::TextureParameters& textu
+               builder_->createNoContractionBinOp(spv::OpFSub, type_float4_, sign_result,
+                                                  lerp_first),
+               lerp_factor);
+-          sign_result = builder_->createNoContractionBinOp(spv::OpFAdd, type_float4_, sign_result,
++          sign_result = builder_->createNoContractionBinOp(spv::OpFAdd, type_float4_, lerp_first,
+                                                            lerp_difference);
+         }
+       }

@@ -4,6 +4,9 @@
 
 #pragma once
 
+#ifdef __APPLE__
+#include <sys/resource.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -20,6 +23,9 @@
 #include <rex/filesystem.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/vfs.h>
+#ifndef _WIN32
+#include <rex/graphics/graphics_system.h>
+#endif
 #include <rex/input/device_assignment.h>
 #include <rex/input/input_system.h>
 #include <rex/input/sdl/sdl_input_driver.h>
@@ -44,8 +50,8 @@
 #include "gowj_coalesced.h"
 #include "gowj_quality.h"
 #include "gowj_render_scale.h"
-#ifdef _WIN32
 #include "gowj_preload.h"
+#ifdef _WIN32
 #include "gowj_pso_library.h"
 #endif
 #include "gowj_perf_watch.h"
@@ -371,8 +377,8 @@ class GowjApp : public rex::ReXApp {
     dm.dmSize = sizeof(dm);
     const bool have_mode = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmPelsHeight;
 #else
-    struct { uint32_t dmPelsWidth = 0, dmPelsHeight = 0; } dm;  // only the upscalers of the D3D12 backend ask for it
-    const bool have_mode = false;
+    struct { uint32_t dmPelsWidth = 0, dmPelsHeight = 0, hz = 0; } dm;
+    const bool have_mode = rex::glue::DesktopMode(&dm.dmPelsWidth, &dm.dmPelsHeight, &dm.hz);
 #endif
 #ifdef GOWJ_DEV_TOOLS
     {
@@ -552,9 +558,62 @@ class GowjApp : public rex::ReXApp {
         rex::cvar::GetFlagByName("video_mode_width"),
         rex::cvar::GetFlagByName("video_mode_height"), eff, eff, mode_ok,
         render_ok, scale_ok, hz_ok, fs_ok, applied);
+#else
+    // The same defaults for the Vulkan renderer; the notes above say why each is what it is.
+    EnsureQualityPlan({});
+    const rex::glue::QualityPlan& plan = quality_plan_;
+    uint32_t width = 0, height = 0, hz = 0, across = 1280, up = 720;
+    rex::glue::DesktopMode(&width, &height, &hz);
+    GowjPictureShape(&across, &up);
+    const auto text = [](bool on) { return std::string(on ? "true" : "false"); };
+    std::vector<std::pair<const char*, std::string>> defaults = {
+        {"draw_resolution_scale_x", std::to_string(std::clamp(user_scale_, 1, 3))},
+        {"draw_resolution_scale_y", std::to_string(std::clamp(user_scale_, 1, 3))},
+        {"video_mode_width", "1280"},
+        {"video_mode_height", "720"},
+        {"clear_memory_page_state", "true"},
+        {"direct_host_resolve", "true"},
+        {"resolve_resolution_scale_fill_half_pixel_offset", "true"},
+        {"mrt_edram_used_range_clamp_to_min", "true"},
+        {"swap_post_effect", "none"},
+        {"native_2x_msaa", text(plan.msaa2x)},
+        {"gowj_smaa", text(plan.smaa)},
+        {"gowj_fsr", text(plan.fsr)},
+        {"anisotropic_override", std::to_string(plan.aniso)},
+        {"use_fuzzy_alpha_epsilon", "true"},
+        {"texture_cache_memory_limit_soft", std::to_string(plan.tex_soft_mb)},
+        {"texture_cache_memory_limit_hard", std::to_string(plan.tex_hard_mb)},
+        {"texture_cache_memory_limit_render_to_texture", std::to_string(plan.tex_rt_mb)},
+        {"texture_cache_memory_limit_soft_lifetime", "120"},
+        {"fullscreen", "true"},
+        {"present_letterbox", "false"},
+        // The native renderer: no copies between surfaces that share EDRAM, results straight into the textures.
+        {"gpu_native_surfaces", "true"},
+        {"gpu_native_resolves", "true"},
+        // Without this the runtime shows every frame at once, and the picture tears.
+        {"vulkan_allow_present_mode_immediate", rex::cvar::GetFlagByName("d3d12_allow_variable_refresh_rate_and_tearing")},
+    };
+    if (across != 1280 || up != 720) {
+      defaults.emplace_back("window_width", std::to_string(across));
+      defaults.emplace_back("window_height", std::to_string(up));
+    }
+    if (hz) defaults.emplace_back("video_mode_refresh_rate", std::to_string(hz));
+    std::string applied;
+    for (const auto& [name, value] : defaults) {
+      fmt::format_to(std::back_inserter(applied), "{}={}({}) ", name, value, SetIfUnset(name, value));
+    }
+    REXLOG_INFO("gowj display PRE-INIT: monitor {}x{} @ {} Hz; {}", width, height, hz, applied);
 #endif
   }
   void OnPreSetup(rex::RuntimeConfig& config) override {
+#ifdef __APPLE__
+    // An app started from the Finder may open 256 files at once, one started from a terminal far more.
+    rlimit files{};
+    if (getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < 4096) {
+      files.rlim_cur = files.rlim_max < 4096 ? files.rlim_max : 4096;
+      setrlimit(RLIMIT_NOFILE, &files);
+    }
+#endif
     // Before any backend init so the graphics system reads these, not its
     // compiled-in defaults.
     ApplyDisplayDefaults();
@@ -577,9 +636,7 @@ class GowjApp : public rex::ReXApp {
     // The frame-pacing instrument: timestamps the presenter's two virtual entry
     // points so "fps" and "pacing" become measured series instead of impressions
     // (see gowj_perf_watch.cpp). Read-only - it hooks, logs, and calls through.
-#ifdef _WIN32
     rex::glue::InstallPerfWatch();
-#endif
     // Attributes an unhandled host crash to the guest function it happened in.
     // Must be last: it installs an unhandled-exception filter, and the other
     // watchers only observe first-chance events.
@@ -608,6 +665,18 @@ class GowjApp : public rex::ReXApp {
       return sys;
     };
   }
+#ifndef _WIN32
+  // The program may lie where nothing can be written, such as an AppImage or a disk image.
+  void OnConfigureLogging(rex::LogConfig& config) override {
+    config.log_dir = AppHome() / "logs";
+    // Read right after this, and looked for in the current folder only.
+    std::error_code ec;
+    const auto mappings = rex::filesystem::GetExecutableFolder() / "gamecontrollerdb.txt";
+    if (rex::cvar::GetFlagByName("hid_mappings_file") == mappings.filename() && std::filesystem::exists(mappings, ec)) {
+      rex::cvar::SetFlagByName("hid_mappings_file", mappings.string());
+    }
+  }
+#endif
   void OnConfigurePaths(rex::PathConfig& paths) override {
     // Double-click support. ReXGlue has no content search: with no
     // --game_data_root it logs "Runtime::SetupVfs: No game_data_root specified,
@@ -757,8 +826,25 @@ class GowjApp : public rex::ReXApp {
       rex::glue::PreloadShaders(paths_.game_data_root, paths_.cache_root);
       rex::glue::StartWithStoredPipelines();
     }
+#else
+    rex::glue::PreloadShaders(paths_.game_data_root, paths_.cache_root);
+    // The runtime's vsync is a clock that the game waits for, apart from the screen's and from the frame limiter. Two
+    // such clocks at 60 leave 30 frames a second. The present mode keeps the picture whole, the limiter the rhythm.
+    // Here, since the file's value arrives with the plugin.
+    if (rex::cvar::GetFlagByName("vsync") == "true") {
+      if (rex::cvar::GetFlagByName("gowj_pace_hz") == "0") {
+        rex::cvar::SetFlagByName("gowj_pace_hz", std::to_string(std::atoi(rex::cvar::GetFlagByName("video_mode_refresh_rate").c_str())));
+      }
+      rex::cvar::SetFlagByName("vsync", "false");
+    }
+    if (auto* graphics = runtime()->graphics_system()) {
+      rex::glue::OverlayCreate(window(), static_cast<rex::graphics::GraphicsSystem*>(graphics)->presenter(), immediate_drawer());
+    }
 #endif
   }
+#ifndef _WIN32
+  void OnShutdown() override { rex::glue::OverlayDestroy(); }
+#endif
   void DumpCvarRegistry() {
     std::error_code ec;
     std::filesystem::path out_path =

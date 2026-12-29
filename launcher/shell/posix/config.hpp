@@ -28,6 +28,14 @@ struct Json {
     std::vector<Json> items;
     std::vector<std::pair<std::string, Json>> members;
 
+    // Defined below: inside, the pair in members is not complete yet, which clang does not accept.
+    Json();
+    ~Json();
+    Json(const Json&);
+    Json(Json&&) noexcept;
+    Json& operator=(const Json&);
+    Json& operator=(Json&&) noexcept;
+
     const Json& operator[](const char* name) const {
         static const Json none;
         for (const auto& [key, value] : members) if (key == name) return value;
@@ -118,6 +126,12 @@ private:
         return v;
     }
 };
+inline Json::Json() = default;
+inline Json::~Json() = default;
+inline Json::Json(const Json&) = default;
+inline Json::Json(Json&&) noexcept = default;
+inline Json& Json::operator=(const Json&) = default;
+inline Json& Json::operator=(Json&&) noexcept = default;
 
 // ---- the settings file ------------------------------------------------------------------------------------
 
@@ -168,7 +182,7 @@ public:
         }
         const auto dot = key.find('.');
         const std::string line = ini ? key.substr(dot + 1) + "=" + *value : key + " = " + *value;
-        if (at >= 0) { lines[size_t(at)] = line; return; }
+        if (at >= 0 && !InManagedBlock(size_t(at))) { lines[size_t(at)] = line; return; }
         if (!ini) { lines.insert(lines.begin(), line); return; }
         if (end < 0) {
             if (!lines.empty()) lines.push_back("");
@@ -192,6 +206,17 @@ public:
     }
 
 private:
+    // The game rewrites what is between "# >>>" and "# <<<" at every start. A choice made here belongs above it, where the
+    // game leaves it alone.
+    bool InManagedBlock(size_t at) const {
+        bool inside = false;
+        for (size_t i = 0; i < at; ++i) {
+            if (lines[i].rfind("# >>>", 0) == 0) inside = true;
+            else if (lines[i].rfind("# <<<", 0) == 0) inside = false;
+        }
+        return inside;
+    }
+
     int Find(const std::string& key, int& sectionEnd) const {
         const auto dot = key.find('.');
         const std::string wanted = ini ? key.substr(0, dot) : "", name = ini ? key.substr(dot + 1) : key;

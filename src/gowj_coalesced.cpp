@@ -663,7 +663,7 @@ CoalescedResult PrepareCoalescedOverrides(const std::filesystem::path& game_root
     const std::filesystem::path dst = out_dir / name;
     const std::filesystem::path stamp_path = out_dir / (name + ".stamp");
     const auto size = std::filesystem::file_size(src, ec);
-    const auto time = std::filesystem::last_write_time(src, ec).time_since_epoch().count();
+    const auto time = int64_t(std::filesystem::last_write_time(src, ec).time_since_epoch().count());  // 128 bits on a Mac
     const std::string stamp = std::to_string(h) + " " + std::to_string(size) + " " + std::to_string(time);
     bool fresh = false;
     if (std::filesystem::exists(dst, ec)) {

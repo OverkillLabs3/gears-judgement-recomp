@@ -1,0 +1,171 @@
+Vulkan: SMAA and FSR 1. SMAA 1x runs as three compute passes (gowj_smaa.cpp in gpu/files) on the picture that FXAA would
+get. FSR 1 (EASU and RCAS) was there as passes of the presenter, but only built together with AMD's SDK, which it does not
+need. Both can be switched while the game runs, and the sharpening also works without upscaling.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9b3cdf56..d5debdb8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -251,6 +251,11 @@ add_compile_options(
+ 
+ include_directories(${REXGLUE_ROOT}/include)
+ 
++if(NOT WIN32)
++    # FSR 1 and CAS as passes of the presenter; the shaders are in src/ui/shaders. AMD's SDK is only for the later versions.
++    add_compile_definitions(REX_HAS_FIDELITYFX_SDK=1)
++endif()
++
+ add_subdirectory(src/core)
+ add_subdirectory(src/filesystem)
+ add_subdirectory(src/ui)
+diff --git a/include/rex/graphics/vulkan/command_processor.h b/include/rex/graphics/vulkan/command_processor.h
+index eeb0c292..00fd76b8 100644
+--- a/include/rex/graphics/vulkan/command_processor.h
++++ b/include/rex/graphics/vulkan/command_processor.h
+@@ -43,6 +43,10 @@
+ #include <rex/ui/vulkan/provider.h>
+ #include <rex/ui/vulkan/upload_buffer_pool.h>
+ 
++#if !REX_PLATFORM_WIN32
++#include <rex/graphics/vulkan/gowj_smaa.h>
++#endif
++
+ namespace rex::graphics::vulkan {
+ 
+ class VulkanCommandProcessor : public CommandProcessor {
+@@ -696,6 +700,10 @@ class VulkanCommandProcessor : public CommandProcessor {
+   VkDeviceMemory resolve_downscale_buffer_memory_ = VK_NULL_HANDLE;
+   uint32_t resolve_downscale_buffer_size_ = 0;
+ 
++#if !REX_PLATFORM_WIN32
++  std::unique_ptr<GowjSmaa> smaa_;
++  bool smaa_tried_ = false;
++#endif
+   VkImage swap_fxaa_source_image_ = VK_NULL_HANDLE;
+   VkDeviceMemory swap_fxaa_source_image_memory_ = VK_NULL_HANDLE;
+   VkImageView swap_fxaa_source_image_view_ = VK_NULL_HANDLE;
+diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
+index 5789128a..a982eac2 100644
+--- a/src/graphics/CMakeLists.txt
++++ b/src/graphics/CMakeLists.txt
+@@ -48,6 +48,7 @@ set(REXGPU_XENOS_VULKAN_SOURCES
+     vulkan/command_processor.cpp
+     vulkan/pipeline_cache.cpp
+     $<$<NOT:$<PLATFORM_ID:Windows>>:vulkan/gowj_prepare.cpp>
++    $<$<NOT:$<PLATFORM_ID:Windows>>:vulkan/gowj_smaa.cpp>
+     vulkan/primitive_processor.cpp
+     vulkan/render_target_cache.cpp
+     vulkan/shader.cpp
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index d20279ab..d8a9fdf1 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -47,6 +47,9 @@
+ #include <rex/ui/vulkan/util.h>
+ 
+ // Legacy backend compatibility aliases for shared readback controls.
++REXCVAR_DEFINE_BOOL(vulkan_smaa, false, "GPU/Vulkan", "SMAA 1x on the game's picture before it is scaled to the window")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(vulkan_readback_resolve, false, "GPU/Vulkan",
+                     "Read render-to-texture results on the CPU")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+@@ -1877,6 +1880,10 @@ bool VulkanCommandProcessor::SetupContext() {
+ 
+ void VulkanCommandProcessor::ShutdownContext() {
+   AwaitAllQueueOperationsCompletion();
++#if !REX_PLATFORM_WIN32
++  smaa_.reset();
++  smaa_tried_ = false;
++#endif
+   InvalidateAllVertexBufferResidency();
+   ShutdownOcclusionQueryResources();
+ 
+@@ -2411,6 +2418,15 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+         uint32_t swap_frame_index = uint32_t(frame_current_ % kMaxFramesInFlight);
+         bool use_fxaa = swap_post_effect == SwapPostEffect::kFxaa ||
+                         swap_post_effect == SwapPostEffect::kFxaaExtreme;
++#if !REX_PLATFORM_WIN32
++        // SMAA works on the same picture as FXAA, which takes its place if it is not available.
++        const bool use_smaa = REXCVAR_GET(vulkan_smaa) && !use_fxaa;
++        if (use_smaa) {
++          if (!smaa_tried_) smaa_ = GowjSmaa::Create(vulkan_device);
++          smaa_tried_ = true;
++          use_fxaa = true;
++        }
++#endif
+ 
+         // This is according to D3D::InitializePresentationParameters from a
+         // game executable, which initializes the 256-entry table gamma ramp for
+@@ -2676,6 +2692,15 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+             swap_fxaa_source_layout_ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+             swap_fxaa_source_image_submission_ = GetCurrentSubmission();
+ 
++#if !REX_PLATFORM_WIN32
++            const bool smaa_drawn =
++                use_smaa && smaa_ &&
++                smaa_->Draw(*this, swap_frame_index, swap_fxaa_source_image_view_,
++                            vulkan_context.image_view(), guest_output_width, guest_output_height);
++#else
++            constexpr bool smaa_drawn = false;
++#endif
++            if (!smaa_drawn) {
+             VkDescriptorSet swap_descriptor_fxaa_source =
+                 swap_descriptors_fxaa_source_[swap_frame_index];
+             VkDescriptorImageInfo swap_descriptor_fxaa_source_image_info;
+@@ -2732,6 +2757,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+                                             ? swap_fxaa_extreme_pipeline_
+                                             : swap_fxaa_pipeline_);
+             deferred_command_buffer_.CmdVkDispatch(group_count_x, group_count_y, 1);
++            }
+           }
+ 
+           // Insert the release barrier.
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index 3b4716af..c6cbd3d3 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -40,6 +40,16 @@ REXCVAR_DEFINE_INT32(present_safe_area_y, 90, "UI/Presenter",
+                      "Vertical safe area percentage (0-100)")
+     .range(0, 100);
+ 
++#if !REX_PLATFORM_WIN32
++// These two may change while the game runs; present_effect needs a restart.
++REXCVAR_DEFINE_BOOL(present_fsr1, false, "UI/Presenter", "AMD FSR 1: EASU upscaling to the window and RCAS sharpening")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++REXCVAR_DEFINE_DOUBLE(present_fsr1_sharpness, 0.5, "UI/Presenter",
++                      "Sharpness reduction of FSR 1 in stops: 0 = sharpest, 2 = softest")
++    .range(0.0, 2.0)
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++#endif
++
+ #if defined(REX_HAS_FIDELITYFX_SDK)
+ REXCVAR_DEFINE_STRING(present_effect, "bilinear", "UI/Presenter",
+                       "Guest output effect: bilinear, cas, fsr, fsr2, fsr3")
+@@ -837,6 +847,12 @@ std::unique_lock<std::mutex> Presenter::ConsumeGuestOutput(
+     // UI thread.
+     std::unique_lock<std::mutex> config_lock(guest_output_paint_config_mutex_);
+     *paint_config_out = guest_output_paint_config_;
++#if !REX_PLATFORM_WIN32
++    if (REXCVAR_GET(present_fsr1)) {
++      paint_config_out->SetEffect(GuestOutputPaintConfig::Effect::kFsr);
++      paint_config_out->SetFsrSharpnessReduction(float(REXCVAR_GET(present_fsr1_sharpness)));
++    }
++#endif
+   }
+ 
+   // Lock the mutex to make sure the image that will be acquired now is owned
+@@ -1158,6 +1174,13 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+       assert_true(flow.effect_count < flow.effects.size());
+       flow.effect_output_sizes[flow.effect_count] = ffx_last_size;
+       flow.effects[flow.effect_count++] = GuestOutputPaintEffect::kFsrRcas;
++#if !REX_PLATFORM_WIN32
++    } else if (config.GetEffect() == GuestOutputPaintConfig::Effect::kFsr) {
++      // Nothing to upscale: the sharpening alone, so that the picture does not change its character with the window's size.
++      assert_true(flow.effect_count < flow.effects.size());
++      flow.effect_output_sizes[flow.effect_count] = ffx_last_size;
++      flow.effects[flow.effect_count++] = GuestOutputPaintEffect::kFsrRcas;
++#endif
+     } else {
+       // AMD FidelityFX Contrast Adaptive Sharpening - sharpen or downsample, or
+       // upsample up to 2x2 if CAS is specified to be used for upscaling too.

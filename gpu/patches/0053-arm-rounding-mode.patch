@@ -1,0 +1,17 @@
+ARM numbers its rounding modes in another order than x86: up and down were exchanged when the guest read the mode.
+
+diff --git a/include/rex/ppc/context.h b/include/rex/ppc/context.h
+--- a/include/rex/ppc/context.h
++++ b/include/rex/ppc/context.h
+@@ -162,7 +162,11 @@
+ struct FPSCRRegister {
+   uint32_t csr;
+ 
++#if defined(__aarch64__) || defined(_M_ARM64)
++  static constexpr size_t HostToGuest[] = {kRoundNearest, kRoundUp, kRoundDown, kRoundTowardZero};
++#else
+   static constexpr size_t HostToGuest[] = {kRoundNearest, kRoundDown, kRoundUp, kRoundTowardZero};
++#endif
+ 
+   using Platform = platform::FPSCRPlatform;
+   static constexpr size_t RoundShift = Platform::RoundShift;

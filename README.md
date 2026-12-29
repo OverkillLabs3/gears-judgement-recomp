@@ -49,6 +49,20 @@ that work at once.
   cache adds a few hundred MB.
 - A reasonably fast CPU: at 720p the processor is the limit, at 4K the graphics card.
 
+### Linux
+
+The same launcher and game in one file, `GearsOfWarJudgment-<version>-x86_64.AppImage`. Make it executable, start it, choose
+your game folder and press **Play**.
+
+- It needs a graphics card with a current Vulkan driver and a distribution with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Arch).
+  It was played on an AMD card with Mesa's RADV driver; other cards are untested.
+- Settings, saves and logs are in the folder `data` next to the file, or in `~/.local/share/GearsOfWarJudgment` if nothing
+  can be written there.
+- The first start compiles the shaders of the whole game in the background. A line at the bottom of the picture shows how far
+  it is, and you can play meanwhile.
+- The renderer is Vulkan. It has SMAA, FSR 1, the frame limiter, the overlay and the menu. DLSS, XeSS, the newer FSR
+  versions, frame generation and HDR are only in the Windows version.
+
 ## What is in it
 
 | | |

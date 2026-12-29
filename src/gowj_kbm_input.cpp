@@ -376,7 +376,9 @@ extern "C" int GowjRawLookAxis(int axis, float axis_sign, float stick_angle,
   if (axis != 0 && axis != 1 || !out_axis || !out_dt) return 0;
   g_step[axis].store(dt, std::memory_order_relaxed);
 #ifdef GOWJ_DEV_TOOLS
+#ifdef _WIN32
   if (axis == 0) rex::glue::FrameLogNote(2, uint64_t(double(dt) * 1e6));
+#endif
   if (axis == 0) {  // the game's own time step, frame by frame
     static double sum = 0, square = 0;
     static int n = 0;

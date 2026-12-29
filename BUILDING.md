@@ -189,11 +189,13 @@ needed again when the runtime's shader or pipeline format changes, or to add wha
 ## Linux and macOS (in development)
 
 The game also builds for Linux (x86-64 and ARM64) and for macOS on Apple silicon, with the Vulkan renderer and the
-same launcher. This is not ready to play yet: on Linux the menus work, but the campaign starts without its level.
-ARM64 and macOS have not been built so far. The overlay, SMAA, FSR and the frame limiter are part of the Direct3D 12
-build only.
+same launcher. Linux on x86-64 has been played on an AMD card; Linux on ARM64 has not been built so far.
 
-You need git, CMake 3.25 (3.28 is known to work), Ninja, Python 3, and clang 18 or newer; on Linux also the packages
+The Vulkan build has the frame limiter, the overlay (F12), the menu (Insert), SMAA, FSR 1 and the list of shaders that is
+compiled ahead. DLSS, XeSS, FSR 2 to 4, frame generation, HDR, neural rendering and the low latency modes need the Direct3D 12
+build; the launcher does not show them.
+
+You need git, CMake 3.25 (3.28 is known to work), Ninja, Python 3, and clang 19 or newer; on Linux also the packages
 listed in `.github/workflows/release.yml`. Copy `default.xex` to `game/default.xex`, then:
 
 ```
@@ -202,6 +204,9 @@ bash scripts/build-posix.sh
 
 The script downloads and patches the SDK, translates `default.xex`, builds the game and packs an AppImage
 (`out/linux`) or a disk image (`out/macos`). The packages hold no game data; the launcher asks for the game folder.
+
+Changes of the graphics engine are patches in `gpu/patches` and whole files in `gpu/files`. The SMAA passes for Vulkan are
+compiled ahead: after a change of `gowj_smaa.comp` run `tools/build_smaa_spirv.sh` (needs glslc and spirv-opt).
 
 The workflow **Linux and macOS packages** does the same on GitHub's machines. The program contains the game's
 translated code, so the workflow needs `default.xex`: it downloads it from the address in the repository secret

@@ -1,0 +1,47 @@
+The Metal commands of a submit are written on a thread of their own. MoltenVK released the drawable of a swapchain image
+when the image was acquired again; with asynchronous submits its present may not have been executed yet, and the game hung in
+objc_retain. It is released after the present now.
+
+diff --git a/src/ui/vulkan/vulkan_moltenvk.cpp b/src/ui/vulkan/vulkan_moltenvk.cpp
+index e2e2c16..11e96a2 100644
+--- a/src/ui/vulkan/vulkan_moltenvk.cpp
++++ b/src/ui/vulkan/vulkan_moltenvk.cpp
+@@ -187,6 +187,12 @@ MacOSVulkanRuntimePaths DetectMacOSVulkanRuntimePaths() {
+ }
+ 
+ void ConfigureMacOSVulkanEnvironment(const MacOSVulkanRuntimePaths& paths) {
++  // MoltenVK writes the Metal commands of a submit in the call by default, which stops the thread that reads the guest's
++  // commands for that time. With 0 a thread of its own does it. A variable that is already set wins.
++  setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
++  // Errors only: it repeats a warning about strips for every pipeline.
++  setenv("MVK_CONFIG_LOG_LEVEL", "1", 0);
++
+   if (!paths.sdk_root.empty()) {
+     const char* vulkan_sdk = std::getenv("VULKAN_SDK");
+     if (!vulkan_sdk || !vulkan_sdk[0]) {
+diff --git a/thirdparty/moltenvk/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/thirdparty/moltenvk/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+index ef8ca60..3559097 100644
+--- a/thirdparty/moltenvk/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/thirdparty/moltenvk/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -1564,10 +1564,6 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+ 
+ VkResult MVKPresentableSwapchainImage::acquireAndSignalWhenAvailable(MVKSemaphore* semaphore, MVKFence* fence) {
+ 
+-	// Now that this image is being acquired, release the existing drawable and its texture.
+-	// This is not done earlier so the texture is retained for any post-processing such as screen captures, etc.
+-	releaseMetalDrawable();
+-
+ 	lock_guard<mutex> lock(_availabilityLock);
+ 
+ 	// Upon acquisition, update acquisition ID immediately, to move it to the back of the chain,
+@@ -1683,6 +1679,10 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+ 
+ 	signal(signaler.semaphore, signaler.semaphoreSignalToken, mtlCmdBuff);
+ 
++	// The handlers above hold the drawable from here on. Release it now, on the thread of the queue, and not when the image
++	// is acquired again: with asynchronous queue submits that can happen before this present has been executed.
++	releaseMetalDrawable();
++
+ 	return getConfigurationResult();
+ }
+ 

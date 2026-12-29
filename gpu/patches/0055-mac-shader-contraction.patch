@@ -1,0 +1,97 @@
+Shaders on the Mac without NoContraction. MoltenVK turns each operation with that decoration into a call of a function
+that Metal must not optimize; pixel shaders took more than four times as long. The position of a vertex is marked as invariant instead,
+so a surface drawn twice still lands on the same depth. M1, first level, 720p: 8 to 15 frames per second for the pixel
+shaders, 21 to 27 for the vertex shaders. REX_EXACT_SHADER_MATH=1 brings the decoration back.
+
+diff --git a/include/rex/graphics/pipeline/shader/spirv_builder.h b/include/rex/graphics/pipeline/shader/spirv_builder.h
+index dbd6b01..2dcb6a7 100644
+--- a/include/rex/graphics/pipeline/shader/spirv_builder.h
++++ b/include/rex/graphics/pipeline/shader/spirv_builder.h
+@@ -34,6 +34,8 @@ class SpirvBuilder : public spv::Builder {
+   spv::Id createQuadOp(spv::Op op_code, spv::Id type_id, spv::Id operand1, spv::Id operand2,
+                        spv::Id operand3, spv::Id operand4);
+ 
++  // Off: the functions below leave the decoration out, and the driver may contract a multiplication and an addition.
++  void setNoContraction(bool no_contraction) { no_contraction_ = no_contraction; }
+   spv::Id createNoContractionUnaryOp(spv::Op op_code, spv::Id type_id, spv::Id operand);
+   spv::Id createNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
+                                    spv::Id operand2);
+@@ -141,6 +143,9 @@ class SpirvBuilder : public spv::Builder {
+ 
+     Branch current_branch_ = Branch::kSelection;
+   };
++
++ private:
++  bool no_contraction_ = true;
+ };
+ 
+ }  // namespace rex::graphics
+diff --git a/src/graphics/pipeline/shader/spirv_builder.cpp b/src/graphics/pipeline/shader/spirv_builder.cpp
+index fe0aa4e..a8fce17 100644
+--- a/src/graphics/pipeline/shader/spirv_builder.cpp
++++ b/src/graphics/pipeline/shader/spirv_builder.cpp
+@@ -42,14 +42,18 @@ spv::Id SpirvBuilder::createQuadOp(spv::Op op_code, spv::Id type_id, spv::Id ope
+ spv::Id SpirvBuilder::createNoContractionUnaryOp(spv::Op op_code, spv::Id type_id,
+                                                  spv::Id operand) {
+   spv::Id result = createUnaryOp(op_code, type_id, operand);
+-  addDecoration(result, spv::DecorationNoContraction);
++  if (no_contraction_) {
++    addDecoration(result, spv::DecorationNoContraction);
++  }
+   return result;
+ }
+ 
+ spv::Id SpirvBuilder::createNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
+                                                spv::Id operand2) {
+   spv::Id result = createBinOp(op_code, type_id, operand1, operand2);
+-  addDecoration(result, spv::DecorationNoContraction);
++  if (no_contraction_) {
++    addDecoration(result, spv::DecorationNoContraction);
++  }
+   return result;
+ }
+ 
+diff --git a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
+index 1774f97..dc0f2aa 100644
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdlib>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -20,6 +21,7 @@
+ #include <SPIRV/GLSL.std.450.h>
+ #include <fmt/format.h>
+ 
++#include <rex/platform.h>
+ #include <rex/assert.h>
+ #include <rex/graphics/pipeline/shader/spirv.h>
+ #include <rex/graphics/pipeline/shader/spirv_translator.h>
+@@ -175,6 +177,12 @@ void SpirvShaderTranslator::StartTranslation() {
+   // TODO(Triang3l): Logger.
+   builder_ = std::make_unique<SpirvBuilder>(features_.spirv_version, (kSpirvMagicToolId << 16) | 1,
+                                             nullptr);
++#if REX_PLATFORM_MAC
++  // MoltenVK turns each decorated operation into a call of a function that Metal must not optimize, which makes the shaders
++  // many times slower. A surface drawn twice still lands on the same depth: Metal keeps a position marked as invariant the
++  // same in all shaders that compute it in the same way.
++  builder_->setNoContraction(std::getenv("REX_EXACT_SHADER_MATH") != nullptr);
++#endif
+ 
+   builder_->addCapability(IsSpirvTessEvalShader() ? spv::CapabilityTessellation
+                                                   : spv::CapabilityShader);
+@@ -1750,6 +1758,10 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
+   builder_->addMemberName(type_struct_per_vertex, kOutputPerVertexMemberPosition, "gl_Position");
+   builder_->addMemberDecoration(type_struct_per_vertex, kOutputPerVertexMemberPosition,
+                                 spv::DecorationBuiltIn, spv::BuiltInPosition);
++#if REX_PLATFORM_MAC
++  builder_->addMemberDecoration(type_struct_per_vertex, kOutputPerVertexMemberPosition,
++                                spv::DecorationInvariant);
++#endif
+   if (output_per_vertex_member_clip_distance_ != UINT32_MAX) {
+     builder_->addMemberName(type_struct_per_vertex, output_per_vertex_member_clip_distance_,
+                             "gl_ClipDistance");

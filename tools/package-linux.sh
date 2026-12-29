@@ -33,7 +33,7 @@ cd "$GOWJ_HOME" && exec "$(dirname -- "$(readlink -f "$0")")/gowj" "$@"
 START
 chmod 755 "$stage/usr/bin/start-game"
 
-cmake -S "$repo/launcher/shell/posix" -B "$out/launcher" -DIMGUI_DIR="$repo/third_party/imgui" -DSDL3_SOURCE="$sdl" -DCMAKE_BUILD_TYPE=Release
+cmake -S "$repo/launcher/shell/posix" -B "$out/launcher" -G Ninja -DIMGUI_DIR="$repo/third_party/imgui" -DSDL3_SOURCE="$sdl" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$out/launcher"
 bash "$repo/launcher/shell/posix/build-appimage.sh" --id GearsOfWarJudgment --title "Gears of War: Judgment" \
     --version "$version" --stage "$stage" --game "$repo/launcher/shell/game.json" --art "$repo/launcher/shell/art" \

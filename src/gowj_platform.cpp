@@ -235,7 +235,21 @@ size_t VirtualQuery(const void* address, MEMORY_BASIC_INFORMATION* info, size_t)
     return sizeof(*info);
   }
   const bool read = region.protection & VM_PROT_READ, write = region.protection & VM_PROT_WRITE;
-  *info = {reinterpret_cast<void*>(start), size_t(size), MEM_COMMIT, write ? PAGE_READWRITE : read ? PAGE_READONLY : PAGE_NOACCESS};
+  // Pages nobody has written are reported as free, as on Linux below: a search that reads them would create them.
+  static const uintptr_t page = uintptr_t(getpagesize());
+  static thread_local char present[16384];
+  const uintptr_t from = uintptr_t(wanted) & ~(page - 1);
+  const size_t pages = std::min<size_t>(sizeof(present), (start + size - from) / page);
+  size_t run = pages;
+  bool exists = true;
+  if (read && mincore(reinterpret_cast<void*>(from), pages * page, present) == 0) {
+    const auto written = [](char state) { return (state & (MINCORE_INCORE | MINCORE_PAGED_OUT)) != 0; };
+    exists = written(present[0]);
+    run = 1;
+    while (run < pages && written(present[run]) == exists) ++run;
+  }
+  *info = {reinterpret_cast<void*>(from), run * page, exists ? MEM_COMMIT : MEM_FREE,
+           write ? PAGE_READWRITE : read ? PAGE_READONLY : PAGE_NOACCESS};
   return sizeof(*info);
 }
 #else

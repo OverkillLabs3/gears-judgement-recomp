@@ -1,0 +1,54 @@
+Linux and macOS: the guest's memory no longer stays behind. It was a named shared memory file, removed only when the
+runtime shuts down in an orderly way, which the game does not do: about 500 MB stayed in /dev/shm after every run until
+the next restart of the machine. Once that was full, a write to a new page ended the game with SIGBUS, at a different
+place each time and without a message. Linux now uses a file without a name, other systems remove the name at once.
+
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+index b52bf39c..459bfaf2 100644
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -63,7 +63,7 @@ namespace memory {
+ // Convert a filesystem path to a valid shm_open name (must start with /, no other slashes).
+ // macOS enforces a 31-character total limit, so long names are folded from the full path rather
+ // than only the filename. This keeps equal filenames in different directories distinct.
+-static std::string MakeShmName(const std::filesystem::path& path) {
++[[maybe_unused]] static std::string MakeShmName(const std::filesystem::path& path) {
+   std::string name = path.string();
+   for (char& c : name) {
+     if (c == '/') {
+@@ -473,14 +473,23 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+       return kFileMappingHandleInvalid;
+   }
+   oflag |= O_CREAT;
++  // Nobody opens the mapping by its name. A named one outlives a process that does not end in an orderly way, and holds
++  // the guest's memory until the next restart of the machine. After some runs /dev/shm is full, and then a write to a
++  // new page ends the program with SIGBUS.
++#if REX_PLATFORM_LINUX
++  int ret = memfd_create("guest memory", MFD_CLOEXEC);
++#else
+   auto full_path = MakeShmName(path);
+   int ret = shm_open(full_path.c_str(), oflag, 0777);
++  if (ret >= 0) {
++    shm_unlink(full_path.c_str());
++  }
++#endif
+   if (ret < 0) {
+     return kFileMappingHandleInvalid;
+   }
+   if (rex_ftruncate64(ret, static_cast<off_t>(length)) != 0) {
+     close(ret);
+-    shm_unlink(full_path.c_str());
+     return kFileMappingHandleInvalid;
+   }
+   return static_cast<FileMappingHandle>(ret);
+@@ -489,10 +498,6 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+ 
+ void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
+   close(static_cast<int>(handle));
+-#if !REX_PLATFORM_ANDROID
+-  auto full_path = MakeShmName(path);
+-  shm_unlink(full_path.c_str());
+-#endif
+ }
+ 
+ void* MapFileView(FileMappingHandle handle, void* base_address, size_t length, PageAccess access,

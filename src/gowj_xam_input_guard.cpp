@@ -51,7 +51,7 @@
 #include <rex/ppc.h>
 #include <rex/runtime.h>
 
-#ifdef GOWJ_DEV_TOOLS
+#if defined(GOWJ_DEV_TOOLS) && defined(_WIN32)
 extern "C" void GowjLatencyStick(int x);
 #endif
 
@@ -218,7 +218,7 @@ void GuardWrap(PPCContext& ctx, uint8_t* base) {
     const auto half = [&](int at) { return uint16_t(base[state + at] << 8 | base[state + at + 1]); };
     GowjNotePadState(half(4), int16_t(half(8)), int16_t(half(10)), int16_t(half(12)), int16_t(half(14)));
   }
-#ifdef GOWJ_DEV_TOOLS
+#if defined(GOWJ_DEV_TOOLS) && defined(_WIN32)
   if (I == 0 && user == 0 && state) GowjLatencyStick(int16_t(base[state + 12] << 8 | base[state + 13]));
 #endif
 

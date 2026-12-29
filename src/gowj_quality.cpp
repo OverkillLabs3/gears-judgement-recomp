@@ -17,6 +17,9 @@
 #ifdef _WIN32
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#elif defined(__linux__)
+#include <dlfcn.h>
+#include <vulkan/vulkan_core.h>
 #endif
 
 #include <algorithm>
@@ -154,6 +157,62 @@ Probe ProbeAdapter(int wanted_index) {
     p.ok = true;
   }
   chosen->Release();
+#elif defined(__linux__)
+  (void)wanted_index;
+  // The same question to Vulkan. The loader is opened by name: the launcher starts the game without it as well, and the
+  // runtime then says what is missing.
+  void* const vulkan = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (!vulkan) return p;
+  const auto get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(vulkan, "vkGetInstanceProcAddr"));
+  const auto create = get ? reinterpret_cast<PFN_vkCreateInstance>(get(nullptr, "vkCreateInstance")) : nullptr;
+  VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  app.apiVersion = VK_API_VERSION_1_1;
+  VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  info.pApplicationInfo = &app;
+  VkInstance instance = VK_NULL_HANDLE;
+  if (!create || create(&info, nullptr, &instance) != VK_SUCCESS) return p;
+  const auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(get(instance, "vkDestroyInstance"));
+  const auto list = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get(instance, "vkEnumeratePhysicalDevices"));
+  const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(get(instance, "vkGetPhysicalDeviceProperties2"));
+  const auto memory = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(get(instance, "vkGetPhysicalDeviceMemoryProperties"));
+  const auto extensions = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(get(instance, "vkEnumerateDeviceExtensionProperties"));
+  uint32_t count = 0;
+  if (destroy && list && properties && memory && extensions && list(instance, &count, nullptr) == VK_SUCCESS && count) {
+    std::vector<VkPhysicalDevice> devices(count);
+    list(instance, &count, devices.data());
+    int best = -1;
+    for (uint32_t i = 0; i < count; ++i) {
+      uint32_t known = 0;
+      extensions(devices[i], nullptr, &known, nullptr);
+      std::vector<VkExtensionProperties> names(known);
+      extensions(devices[i], nullptr, &known, names.data());
+      const bool core = std::any_of(names.begin(), names.end(), [](const VkExtensionProperties& e) {
+        return std::strcmp(e.extensionName, VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME) == 0;
+      });
+      VkPhysicalDeviceShaderCorePropertiesAMD units{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_AMD};
+      VkPhysicalDeviceProperties2 device{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      device.pNext = core ? &units : nullptr;
+      properties(devices[i], &device);
+      VkPhysicalDeviceMemoryProperties heaps;
+      memory(devices[i], &heaps);
+      uint64_t local = 0;
+      for (uint32_t h = 0; h < heaps.memoryHeapCount; ++h) {
+        if (heaps.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) local = std::max<uint64_t>(local, heaps.memoryHeaps[h].size);
+      }
+      const auto type = device.properties.deviceType;
+      const int rank = type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 1 : 0;
+      if (rank < best || (rank == best && (local >> 20) <= p.vram_mb)) continue;
+      best = rank;
+      p.name = device.properties.deviceName;
+      p.vendor = device.properties.vendorID;
+      p.vram_mb = p.budget_mb = local >> 20;
+      // Graphics in the processor is handheld class, but not always: some have as many compute units as a card.
+      const uint32_t compute_units = core ? units.shaderEngineCount * units.shaderArraysPerEngineCount * units.computeUnitsPerShaderArray : 0;
+      p.uma = rank == 1 && compute_units < 16;
+      p.ok = rank > 0;
+    }
+  }
+  if (destroy) destroy(instance, nullptr);
 #else
   (void)wanted_index;  // not asked: Medium is used, and the choice is the player's
 #endif

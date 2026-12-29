@@ -50,7 +50,13 @@ if(WIN32)
         src/gowj_crash_watch.cpp
     )
 else()
-    list(APPEND GOWJ_SOURCES src/gowj_posix.cpp)
+    list(APPEND GOWJ_SOURCES src/gowj_posix.cpp src/gowj_posix_pace.cpp src/gowj_posix_overlay.cpp src/gowj_posix_preload.cpp
+        src/gowj_packages.cpp src/gowj_lzx.cpp)
+    set_source_files_properties(src/gowj_posix_preload.cpp PROPERTIES
+        COMPILE_DEFINITIONS "GOWJ_SHADER_LIST=\"${CMAKE_CURRENT_SOURCE_DIR}/src/shader_list.bin\""
+        OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/shader_list.bin)
+    # As the runtime is built: it changes a class in its headers.
+    add_compile_definitions(REX_HAS_FIDELITYFX_SDK=1)
 endif()
 
 # Keep the build machine's folder names out of the binaries (they would otherwise end up in the
@@ -80,13 +86,19 @@ endif()
 option(GOWJ_DEV_TOOLS "Development-only test hooks" OFF)
 if(GOWJ_DEV_TOOLS)
     target_compile_definitions(gowj PRIVATE GOWJ_DEV_TOOLS=1)
-    target_sources(gowj PRIVATE src/gowj_profiler.cpp)
-    target_link_libraries(gowj PRIVATE pdh)
+    if(WIN32)
+        target_sources(gowj PRIVATE src/gowj_profiler.cpp)
+        target_link_libraries(gowj PRIVATE pdh)
+    endif()
 endif()
 target_sources(gowj PRIVATE src/gowj_pgo.cpp)
 
 # GPU_PLUGINS xenos stages rexgpu-xenos.dll next to the executable.
 rexglue_setup_target(gowj GPU_PLUGINS xenos)
+# The plugin is copied next to the program when that is linked. A newer plugin alone has to cause it too.
+if(NOT WIN32)
+    set_property(TARGET gowj APPEND PROPERTY LINK_DEPENDS $<TARGET_FILE:rex::gpu-xenos>)
+endif()
 
 # From here on: rexglue_setup_target has created gowj_recomp, the target of the generated code.
 # PGO (profile-guided optimisation) of the generated guest code, ~100 MB of straight-line recompiled
@@ -140,6 +152,14 @@ if(TARGET gowj_recomp AND NOT GOWJ_ASYNC_EH)
     endif()
     set_source_files_properties(${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
         PROPERTIES COMPILE_OPTIONS "${_fast_recomp_opts}")
+endif()
+
+# gowj_register.cpp is one function with 60,000 calls. On ARM64 clang needs 8 minutes for it, 10 seconds without optimization and
+# with the older instruction selection; it runs once at the start.
+if(TARGET gowj_recomp AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/generated/default/gowj_register.cpp
+        APPEND PROPERTY COMPILE_OPTIONS -O0 -mllvm -global-isel=0)
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/generated/default/gowj_register.cpp PROPERTY SKIP_PRECOMPILE_HEADERS ON)
 endif()
 
 # config/gowj.default.toml is copied to config/gowj.toml on first run; the default file is
